@@ -25,6 +25,15 @@ browser fetches `/data/*.json`
 
 Current live overlay:
 
+Day-ahead plumes have an independent `forecast-plumes` workflow. The existing
+Cloudflare cron checks `compat/today.json` every ten minutes, including overnight,
+and dispatches that workflow until the current AEST day's forecasts are complete.
+It commits the static `today.json` pointer, refreshes GitHub Pages, and publishes
+the R2 pointer without fetching historical actuals or rewriting settled days.
+The browser retries late forecast publication and rolls open live charts forward
+at the AEST date boundary. The live-actuals dispatch window remains 06:00–24:00
+AEST.
+
 ```text
 Cloudflare Worker cron
         |

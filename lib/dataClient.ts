@@ -19,7 +19,7 @@ export function fetchToday(): Promise<staticData.DayData> {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Brisbane' }).format(
     new Date(),
   );
-  return api.getDay(today);
+  return api.getDay(today, true);
 }
 
 export function fetchRankings(): Promise<staticData.Rankings> {

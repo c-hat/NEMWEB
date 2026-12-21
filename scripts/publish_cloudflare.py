@@ -329,7 +329,18 @@ def create_plan(
     only_live: bool = False,
     system_context_path: Path | None = None,
     briefing_path: Path | None = None,
+    only_today: bool = False,
 ) -> PublishPlan:
+    if only_today:
+        today = today_date(data_dir)
+        if today is None:
+            raise ValueError("--only-today requires today.json")
+        # The dated key belongs to settled ingest. Publish only the transient
+        # pointer so a delayed retry cannot overwrite a completed day's actuals.
+        return PublishPlan(
+            uploads=[Upload(data_dir / "today.json", "compat/today.json")],
+            dates=[], today=today, analysis_payload=None, sql="",
+        )
     if only_live:
         if live_path is None:
             raise ValueError("--only-live requires --live")
@@ -472,7 +483,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="Upload system-context JSON to context/system/latest.json")
     parser.add_argument("--briefing", type=Path,
                         help="Upload briefing JSON to analysis/forecaster-briefing/latest.json")
-    parser.add_argument("--only-live", action="store_true", help="Only publish --live to R2")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--only-live", action="store_true", help="Only publish --live to R2")
+    mode.add_argument("--only-today", action="store_true", help="Only publish today's forecast pointer to R2")
     parser.add_argument("--skip-d1", action="store_true", help="Upload R2 objects but skip D1 catalog writes")
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--dry-run", action="store_true")
@@ -497,6 +510,7 @@ def main(argv: list[str] | None = None) -> int:
             system_context_path=system_context_path,
             briefing_path=briefing_path,
             only_live=args.only_live,
+            only_today=args.only_today,
         )
         print(
             f"publish plan: {len(plan.uploads)} R2 objects"

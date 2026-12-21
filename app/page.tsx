@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import ForecastErrorChart from '@/components/ForecastErrorChart';
 import ForecastChart from '@/components/ForecastChart';
 import SystemContextPanel from '@/components/SystemContextPanel';
@@ -24,6 +24,7 @@ import { useLiveData } from '@/lib/useLiveData';
 import { useSystemContext } from '@/lib/useSystemContext';
 import { fetchLiveFile, type CurrentForecast, type ForecastSeries, type LiveFile } from '@/lib/live';
 import { buildLiveOnlyDayData, currentAestDate, liveTradingDate } from '@/lib/liveDay';
+import { useTodayForecast } from '@/lib/useTodayForecast';
 
 /** Sum the 5 AEMO regions' POE50 forecast to produce a NEM aggregate series. */
 function sumNemForecast(cf: CurrentForecast): ForecastSeries | undefined {
@@ -57,9 +58,21 @@ export default function Home() {
   const [rankings, setRankings] = useState<Rankings | null>(null);
   // today.json: the in-progress trading day's forecast plume (null until the
   // ingest has produced it). Its trading date marks the "live" day.
-  const [todayData, setTodayData] = useState<DayData | null>(null);
+  const [initialTodayData, setTodayData] = useState<DayData | null>(null);
+  const todayData = useTodayForecast(initialTodayData);
   const todayDate = todayData?.tradingDate ?? null;
+  const previousTodayDate = useRef<string | null>(null);
   const [initialLiveDate, setInitialLiveDate] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!todayDate) return;
+    const previous = previousTodayDate.current;
+    previousTodayDate.current = todayDate;
+    setDates((current) => current.includes(todayDate) ? current : [...current, todayDate].sort());
+    if (previous && previous !== todayDate) {
+      setSelectedDate((current) => current === previous ? todayDate : current);
+    }
+  }, [todayDate]);
 
   // Load the precomputed demand forecast-error rankings once (optional feature;
   // a failure just leaves the "Largest demand errors" menu empty).
@@ -384,6 +397,9 @@ export default function Home() {
       )}
 
       {error && <p className="error">Error loading data: {error}</p>}
+      {activeView === 'forecast' && isLive && !day?.forecastIssuedAt && (
+        <p className="status" role="status">Day-ahead forecast bands are awaiting publication. Retrying automatically.</p>
+      )}
       {loading && !error && <p className="status">Loading…</p>}
 
       {!loading && !error && activeView === 'meteorology' && (

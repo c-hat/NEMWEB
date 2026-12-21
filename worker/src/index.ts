@@ -1,5 +1,5 @@
-// Cloudflare Worker (cron) that keeps the NEMWEB `live-data` GitHub Action
-// firing on a reliable ~10-minute cadence.
+// Cloudflare Worker cron dispatches live actuals during active hours and retries
+// the independent day-ahead plume publisher from midnight until it is ready.
 //
 // Why this exists: GitHub's own `schedule` cron runs 1-4 hours late on this
 // free/public repo (measured against the daily ingest job), so it can't drive a
@@ -37,6 +37,7 @@ import {
   type StorageEnv,
 } from "./storage";
 import { freshestProduct, productFreshness } from "./products";
+import { forecastReady } from "./forecast";
 
 type RuntimeEnv = Env & { GH_DISPATCH_TOKEN?: string };
 
@@ -45,9 +46,8 @@ const REPO = "NEMWEB";
 const WORKFLOW = "live-data.yml";
 const DEFAULT_WORKFLOW_REF = "main";
 
-// AEST = UTC+10 (no DST). Dispatch only during AEST 06:00-23:59 so the live view
-// refreshes through the day and goes quiet (STALE) overnight. The cron fires
-// every 10 min; outside the window we no-op (a free, negligible invocation).
+// AEST = UTC+10 (no DST). Live actuals dispatch during AEST 06:00-23:59.
+// Forecast publication is checked throughout the full day, including midnight.
 const AEST_OFFSET_HOURS = 10;
 const ACTIVE_START_AEST = 6; // inclusive; active hours are 06:00-23:59 AEST
 const STATIC_DATA_BASE_URL = "https://raw.githubusercontent.com/c-hat/NEMWEB/main/public";
@@ -75,8 +75,8 @@ function aestDate(now = new Date()): string {
     .slice(0, 10);
 }
 
-async function dispatch(token: string, ref = DEFAULT_WORKFLOW_REF): Promise<Response> {
-  const url = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW}/dispatches`;
+async function dispatch(token: string, ref = DEFAULT_WORKFLOW_REF, workflow = WORKFLOW): Promise<Response> {
+  const url = `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${workflow}/dispatches`;
   return fetch(url, {
     method: "POST",
     headers: {
@@ -88,6 +88,30 @@ async function dispatch(token: string, ref = DEFAULT_WORKFLOW_REF): Promise<Resp
     },
     body: JSON.stringify({ ref }),
   });
+}
+
+async function dispatchWorkflow(token: string, ref: string, workflow: string): Promise<void> {
+  try {
+    const res = await dispatch(token, ref, workflow);
+    if (res.status !== 204) throw new Error(`GitHub dispatch returned ${res.status}`);
+    logEvent('info', 'dispatch.succeeded', { workflow, ref });
+  } catch (error) {
+    logEvent('error', 'dispatch.failed', {
+      workflow, ref, error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function refreshForecast(env: RuntimeEnv, token: string, ref: string, date: string): Promise<void> {
+  try {
+    const body = env.NEMWEB_BUCKET
+      ? await getJsonObject<JsonValue>(env, compatTodayKey())
+      : await fetchFallbackJson<JsonValue>(`${fallbackBase(env)}/data/today.json`);
+    if (forecastReady(body, date)) return;
+  } catch (error) {
+    logEvent('error', 'forecast.check.failed', { error: String(error) });
+  }
+  await dispatchWorkflow(token, ref, 'forecast-plumes.yml');
 }
 
 function apiHeaders(env: RuntimeEnv, cacheControl = "no-store"): Headers {
@@ -238,7 +262,9 @@ async function handleApi(req: Request, env: RuntimeEnv): Promise<Response> {
     }
     return body == null
       ? errorResponse(env, 404, `No data for ${date}`)
-      : jsonResponse(env, body, { cacheControl: "public, max-age=3600" });
+      : jsonResponse(env, body, {
+          cacheControl: date === aestDate() ? 'no-store' : 'public, max-age=3600',
+        });
   }
 
   if (path.startsWith("/api/day/")) {
@@ -353,39 +379,17 @@ export default {
   async scheduled(_event: ScheduledController, env: RuntimeEnv, _ctx: ExecutionContext): Promise<void> {
     const now = new Date();
     const h = aestHour(now);
-    if (h < ACTIVE_START_AEST) {
-      logEvent("info", "dispatch.skipped", { reason: "outside-active-window", aestHour: h });
-      return;
-    }
     if (!env.GH_DISPATCH_TOKEN) {
       logEvent("error", "dispatch.failed", { reason: "secret-not-configured" });
       return;
     }
     const ref = env.WORKFLOW_REF || DEFAULT_WORKFLOW_REF;
-    let res: Response;
-    try {
-      res = await dispatch(env.GH_DISPATCH_TOKEN, ref);
-    } catch (error) {
-      logEvent("error", "dispatch.failed", {
-        workflow: WORKFLOW,
-        ref,
-        reason: "network-error",
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-    if (res.status === 204) {
-      logEvent("info", "dispatch.succeeded", { workflow: WORKFLOW, ref, aestHour: h });
-    } else {
-      // GitHub returns 404 if the token lacks Actions:write, 401 if invalid.
-      const body = await res.text().catch(() => "");
-      logEvent("error", "dispatch.failed", {
-        workflow: WORKFLOW,
-        ref,
-        status: res.status,
-        response: body.slice(0, 300),
-      });
-    }
+    await Promise.all([
+      refreshForecast(env, env.GH_DISPATCH_TOKEN, ref, aestDate(now)),
+      h >= ACTIVE_START_AEST
+        ? dispatchWorkflow(env.GH_DISPATCH_TOKEN, ref, WORKFLOW)
+        : Promise.resolve(),
+    ]);
   },
 
   // Health check + compatibility API. Nothing is triggered here, so the public

@@ -110,6 +110,14 @@ demand and rooftop PV.
 The in-progress trading day's forecast plume using the same shape as a per-day
 payload. Actual arrays may be all `null` until live data is overlaid.
 
+The `forecast-plumes` workflow publishes this pointer independently of historical
+actuals. Cloudflare's ten-minute cron checks forecast completeness from midnight
+AEST and dispatches retries until the current day's bands are present in R2.
+The plume-only publisher updates `compat/today.json`; it never overwrites a
+settled `compat/day/DATE.json`. The daily ingest remains a secondary publisher.
+Open live charts recheck every five minutes and on return to the browser tab,
+reject stale dates, and retain the last valid same-day plume on fetch failures.
+
 ### `data/demand-error-rankings.json`
 
 Precomputed analysis output for largest demand forecast errors:

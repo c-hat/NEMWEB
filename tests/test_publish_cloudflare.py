@@ -110,3 +110,14 @@ def test_skip_d1_parse_arg():
     args = pc.parse_args(["--skip-d1"])
 
     assert args.skip_d1 is True
+
+
+def test_only_today_does_not_publish_history_or_overwrite_settled_actuals(tmp_path):
+    _write_json(tmp_path / "today.json", _day("2026-12-22"))
+    plan = pc.create_plan(tmp_path, "2026-12-21T14:00:00Z", tmp_path, only_today=True)
+    assert [(upload.source.name, upload.key) for upload in plan.uploads] == [
+        ("today.json", "compat/today.json"),
+    ]
+    assert plan.dates == []
+    assert plan.sql == ""
+    assert pc.parse_args(["--only-today"]).only_today is True

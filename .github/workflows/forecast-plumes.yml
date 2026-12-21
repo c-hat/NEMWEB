@@ -1,0 +1,80 @@
+name: forecast-plumes
+
+# Dispatched by the Cloudflare cron until today's plume is available in R2.
+# Independent of historical actuals and GitHub's delayed schedule event.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Serialize main-branch data commits with historical ingest.
+concurrency:
+  group: ingest-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - name: Install ingest dependencies
+        working-directory: ingest
+        run: uv sync
+      - name: Install publisher dependencies
+        working-directory: worker
+        run: npm ci
+      - name: Fetch day-ahead plumes without historical actuals
+        working-directory: ingest
+        run: uv run python ingest.py --today --out ../public/data
+      - name: Commit forecast pointer
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/today.json
+          if ! git diff --staged --quiet; then
+            git commit -m "data: refresh day-ahead forecast plumes"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+      - name: Publish forecast pointer to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NEMWEB_R2_BUCKET: ${{ vars.NEMWEB_R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$NEMWEB_R2_BUCKET"
+          python3 scripts/publish_cloudflare.py --only-today --skip-d1 --bucket "$NEMWEB_R2_BUCKET"
+      - name: Verify production forecast API
+        env:
+          NEMWEB_API_BASE_URL: ${{ vars.NEMWEB_API_BASE_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import math
+          import os
+          import time
+          import urllib.request
+          from datetime import datetime, timedelta, timezone
+
+          date = datetime.now(timezone(timedelta(hours=10))).date().isoformat()
+          url = os.environ['NEMWEB_API_BASE_URL'].rstrip('/') + f'/api/day/{date}?t={time.time_ns()}'
+          with urllib.request.urlopen(url, timeout=30) as response:
+              day = json.load(response)
+          assert day['tradingDate'] == date, 'API returned a stale trading date'
+          for region in ('NSW1', 'VIC1', 'QLD1', 'SA1', 'TAS1'):
+              for metric in ('demand', 'rooftopPv'):
+                  for band in ('poe10', 'poe50', 'poe90'):
+                      values = day['regions'][region][metric][band]
+                      assert len(values) == 48 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in values), (region, metric, band)
+          print(f'Verified production API for {date}: all 48 intervals in all three bands, both metrics, all five regions')
+          PY

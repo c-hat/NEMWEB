@@ -41,6 +41,7 @@ from ingest import (  # noqa: E402
     fetch_rooftop_actual,
     fetch_rooftop_forecast,
     ingest_day,
+    main,
     project_day_payload,
 )
 
@@ -136,6 +137,20 @@ def test_today_payload_has_forecast_but_empty_actuals():
     # ...but every actual slot is null, for both metrics, all 48 intervals.
     assert nsw["demand"]["actual"] == [None] * 48
     assert nsw["rooftopPv"]["actual"] == [None] * 48
+
+
+def test_today_is_attempted_even_if_historical_ingest_fails(monkeypatch, tmp_path):
+    import ingest as cli
+    calls = []
+
+    def fail(*args):
+        raise SourceDataUnavailable("historical actuals unavailable")
+
+    monkeypatch.setattr(cli, "ingest_day", fail)
+    monkeypatch.setattr(cli, "ingest_today", lambda *args: calls.append(args[0]))
+    result = main(["--date", "2026-05-28", "--today", "--source", str(FIXTURES), "--out", str(tmp_path)])
+    assert result == 1
+    assert len(calls) == 1
 
 
 def test_normalized_projection_matches_legacy_payload_bytes():

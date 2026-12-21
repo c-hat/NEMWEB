@@ -552,19 +552,16 @@ def main(argv: list[str]) -> int:
             log.warning("skipped %s: %s", d.isoformat(), exc)
             failures.append((d, str(exc)))
 
-    if days and failures and len(failures) == len(days):
-        log.error("all days failed")
-        return 1
-
     # Refresh the demand forecast-error rankings from all day files on disk, so
     # newly added days enter the top-N list when they qualify.
-    try:
-        from rankings import write_rankings
+    if days:
+        try:
+            from rankings import write_rankings
 
-        rankings_path = write_rankings(args.out)
-        log.info("wrote %s", rankings_path)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("failed to update rankings: %s", exc)
+            rankings_path = write_rankings(args.out)
+            log.info("wrote %s", rankings_path)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("failed to update rankings: %s", exc)
 
     # today.json: the in-progress trading day's forecast plume (live actuals are
     # layered in client-side). Its failure never sinks a successful day ingest;
@@ -579,6 +576,9 @@ def main(argv: list[str]) -> int:
             log.warning("failed to write today.json for %s: %s", today_aest.isoformat(), exc)
 
     if today_failed and not days:
+        return 1
+    if days and failures and len(failures) == len(days):
+        log.error("all historical days failed")
         return 1
     if failures:
         log.warning("%d/%d days skipped", len(failures), len(days))

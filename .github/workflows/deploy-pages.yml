@@ -4,11 +4,11 @@ on:
   push:
     branches:
       - main
-  # Redeploy after the daily ingest commits new data to main. (The ingest's
+  # Redeploy after either data publisher commits new data to main. (The job's
   # commit is pushed with GITHUB_TOKEN, which can't trigger the push event
   # above, so we chain off the workflow completing instead.)
   workflow_run:
-    workflows: ["ingest"]
+    workflows: ["ingest", "forecast-plumes"]
     types:
       - completed
   workflow_dispatch:
