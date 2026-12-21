@@ -68,7 +68,11 @@ jobs:
 
           date = datetime.now(timezone(timedelta(hours=10))).date().isoformat()
           url = os.environ['NEMWEB_API_BASE_URL'].rstrip('/') + f'/api/day/{date}?t={time.time_ns()}'
-          with urllib.request.urlopen(url, timeout=30) as response:
+          request = urllib.request.Request(url, headers={
+              'User-Agent': 'nemweb-forecast-tracker/1.0',
+              'Accept': 'application/json',
+          })
+          with urllib.request.urlopen(request, timeout=30) as response:
               day = json.load(response)
           assert day['tradingDate'] == date, 'API returned a stale trading date'
           for region in ('NSW1', 'VIC1', 'QLD1', 'SA1', 'TAS1'):
