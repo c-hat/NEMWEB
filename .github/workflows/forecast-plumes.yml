@@ -54,3 +54,27 @@ jobs:
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$NEMWEB_R2_BUCKET"
           python3 scripts/publish_cloudflare.py --only-today --skip-d1 --bucket "$NEMWEB_R2_BUCKET"
+      - name: Verify production forecast API
+        env:
+          NEMWEB_API_BASE_URL: ${{ vars.NEMWEB_API_BASE_URL }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import math
+          import os
+          import time
+          import urllib.request
+          from datetime import datetime, timedelta, timezone
+
+          date = datetime.now(timezone(timedelta(hours=10))).date().isoformat()
+          url = os.environ['NEMWEB_API_BASE_URL'].rstrip('/') + f'/api/day/{date}?t={time.time_ns()}'
+          with urllib.request.urlopen(url, timeout=30) as response:
+              day = json.load(response)
+          assert day['tradingDate'] == date, 'API returned a stale trading date'
+          for region in ('NSW1', 'VIC1', 'QLD1', 'SA1', 'TAS1'):
+              for metric in ('demand', 'rooftopPv'):
+                  for band in ('poe10', 'poe50', 'poe90'):
+                      values = day['regions'][region][metric][band]
+                      assert len(values) == 48 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in values), (region, metric, band)
+          print(f'Verified production API for {date}: all 48 intervals in all three bands, both metrics, all five regions')
+          PY
