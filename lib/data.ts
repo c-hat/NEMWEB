@@ -120,7 +120,7 @@ export function fetchDay(date: string): Promise<DayData> {
  * in which case this rejects and the app falls back to the latest dated day.
  */
 export function fetchToday(): Promise<DayData> {
-  return fetchJson<DayData>(`${DATA_DIR}/today.json`);
+  return fetchJson<DayData>(`${DATA_DIR}/today.json?t=${Date.now()}`);
 }
 
 /** One day in the demand forecast-error rankings. */

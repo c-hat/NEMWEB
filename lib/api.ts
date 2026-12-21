@@ -65,8 +65,9 @@ export function getLatest(): Promise<LatestEntry> {
   return fetchApiJson<LatestEntry>('/api/latest');
 }
 
-export function getDay(date: string): Promise<DayData> {
-  return fetchApiJson<DayData>(`/api/day/${encodeURIComponent(date)}`);
+export function getDay(date: string, cacheBust = false): Promise<DayData> {
+  const suffix = cacheBust ? `?t=${Date.now()}` : '';
+  return fetchApiJson<DayData>(`/api/day/${encodeURIComponent(date)}${suffix}`);
 }
 
 export function getLive(cacheBust = false): Promise<LiveFile> {
