@@ -146,8 +146,10 @@ class Reports:
         return path
 
     def files(self, source, start, known):
-        # Include the preceding PASA cycle for early targets at the PD/ST seam.
-        low = start - timedelta(hours=10) if SOURCES[source][2] else start + HALF
+        # Tomorrow can already be inspected in the rolling 24-hour outlook
+        # before the day-ahead cutoff. Keep those provisional runs too.
+        lead = DAY if start.date() > datetime.now(AEST).date() else timedelta(hours=10)
+        low = start - lead if SOURCES[source][2] else start + HALF
         high = start + DAY
 
         def wanted(name):

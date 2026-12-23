@@ -75,7 +75,9 @@ export interface ReserveRegion {
     ts: string;
     surplusReserveMw: number | null;
     maxSpareCapacityMw: number | null;
-    lorCondition: number;
+    lorCondition: number | null;
+    lor1Mw?: number | null;
+    lor2Mw?: number | null;
     demandPoe50Mw: number | null;
     windUigfMw: number | null;
     solarUigfMw: number | null;
@@ -155,6 +157,9 @@ export interface SystemContext {
     bindingConstraints: BindingConstraint[];
     interconnectors: InterconnectorContext[];
   };
+  recentDemand?: Record<string, (number | null)[][]>;
+  outlook?: Partial<Record<'pd' | 'st', SystemContext['reserve']>>;
+  notices?: { id: string; issuedAt: string; type: string; title: string; references: string[] }[];
   reserve: { runAt: string | null; horizonHours: number; regions: Record<string, ReserveRegion> };
   meteorologicalContext: {
     definition: string;

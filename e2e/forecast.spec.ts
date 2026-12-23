@@ -21,20 +21,27 @@ test('recovers late plumes and rolls an open live chart across AEST midnight', a
     const path = new URL(route.request().url()).pathname;
     let body: unknown;
     if (path.endsWith('/api/days') || path.endsWith('/data/index.json')) body = [{ date: '2026-12-21' }];
-    else if (path.endsWith('/api/latest') || path.endsWith('/data/latest.json')) body = { date: '2026-12-21' };
-    else if (path.endsWith('/api/live') || path.endsWith('/today-live.json')) body = {
-      updatedAt: '2026-12-22T23:50:00+10:00',
-      regions: { NEM: { demand: [{ ts: '2026-12-22T23:45:00+10:00', value: 500 }], rooftopPv: [] } },
-    };
-    else if (path.endsWith('/data/today.json') || /\/api\/day\/2026-12-(22|23)$/.test(path)) body = plume(publishedDate);
-    else if (path.endsWith('/api/day/2026-12-21') || path.endsWith('/data/2026-12-21.json')) body = plume('2026-12-21');
-    else if (path.includes('/api/analyses/') || path.endsWith('/data/demand-error-rankings.json')) body = { data: { regions: {} }, regions: {} };
+    else if (path.endsWith('/api/latest') || path.endsWith('/data/latest.json'))
+      body = { date: '2026-12-21' };
+    else if (path.endsWith('/api/live') || path.endsWith('/today-live.json'))
+      body = {
+        updatedAt: '2026-12-22T23:50:00+10:00',
+        regions: { NEM: { demand: [{ ts: '2026-12-22T23:45:00+10:00', value: 500 }], rooftopPv: [] } },
+      };
+    else if (path.endsWith('/data/today.json') || /\/api\/day\/2026-12-(22|23)$/.test(path))
+      body = plume(publishedDate);
+    else if (path.endsWith('/api/day/2026-12-21') || path.endsWith('/data/2026-12-21.json'))
+      body = plume('2026-12-21');
+    else if (path.includes('/api/analyses/') || path.endsWith('/data/demand-error-rankings.json'))
+      body = { data: { regions: {} }, regions: {} };
     else return route.continue();
     await route.fulfill({ json: body });
   });
   await page.goto('/');
   await expect(page.locator('#date-select')).toHaveValue('2026-12-22');
-  await expect(page.getByText('Day-ahead forecast bands are awaiting publication. Retrying automatically.')).toBeVisible();
+  await expect(
+    page.getByText('Day-ahead forecast bands are awaiting publication. Retrying automatically.'),
+  ).toBeVisible();
   publishedDate = '2026-12-22';
   await page.clock.runFor(5 * 60_000);
   await expect(page.locator('.forecast-issued')).toBeVisible();
@@ -55,8 +62,14 @@ test('renders the forecast tracker from the configured data source', async ({ pa
   await page.goto('/');
 
   await expect(page.getByRole('heading', { name: 'NEMWEB Forecast Tracker' })).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'Forecast tracker' })).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('tab', { name: /Meteorological context/i })).toHaveAttribute('aria-selected', 'false');
+  await expect(page.getByRole('tab', { name: 'Forecast tracker' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  await expect(page.getByRole('tab', { name: /System vulnerability/i })).toHaveAttribute(
+    'aria-selected',
+    'false',
+  );
   await expect(page.locator('#date-select')).toHaveValue(/\d{4}-\d{2}-\d{2}/);
   await expect(page.getByRole('region', { name: /NEM — Demand forecast chart/i })).toBeVisible();
   await expect(page.getByRole('region', { name: /NEM — Rooftop PV forecast chart/i })).toBeVisible();
@@ -74,4 +87,70 @@ test('renders the forecast tracker from the configured data source', async ({ pa
   await expect(page.locator('.forecast-issued')).toHaveText(
     /^Day-ahead POE forecast issued\d{2}\/\d{2}\/\d{4} · \d{2}:\d{2} AESTPOE50 line · POE10–POE90 band$/,
   );
+});
+
+test('links reserve inspection and historical revisions, retaining date and region', async ({
+  page,
+}) => {
+  const date = '2026-12-06';
+  const day = buildLiveOnlyDayData(date);
+  const ts = day.regions.NSW1.demand.intervals[2];
+  day.regions.NSW1.demand.poe50[2] = 7121;
+  day.regions.NSW1.demand.actual[2] = 7386;
+  day.forecastIssuedAt = '2026-12-05T17:00:00+10:00';
+  await page.clock.install({ time: new Date('2026-12-06T00:15:00+10:00') });
+  const archive = {
+    tradingDate: date,
+    updatedAt: ts,
+    observations: {},
+    runs: [7318, 7328, 7318].map((value, i) => ({
+      runAt: ['00:00', '00:30', '01:00'].map((t) => date + 'T' + t + ':00+10:00')[i],
+      generatedAt: [
+        '2026-12-05T23:32:00+10:00',
+        '2026-12-06T00:02:00+10:00',
+        '2026-12-06T00:32:00+10:00',
+      ][i],
+      firstSeenAt: ts,
+      series: { demand: { NSW1: [null, null, value] } },
+    })),
+  };
+  await page.route('**/*', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    let body: unknown;
+    if (path.endsWith('/api/days') || path.endsWith('/data/index.json')) body = [{ date }];
+    else if (path.endsWith('/api/latest') || path.endsWith('/data/latest.json')) body = { date };
+    else if (path.includes('/diagnostics/' + date)) body = archive;
+    else if (path.endsWith('/api/system-context') || path.endsWith('/system-context.json'))
+      body = {
+        updatedAt: '2026-12-06T00:15:00+10:00',
+        sources: {},
+        reserve: {
+          regions: {
+            NSW1: { intervals: [{ ts, lor1Mw: 1000, maxSpareCapacityMw: 900, lorCondition: 1 }] },
+          },
+        },
+      };
+    else if (path.endsWith('/api/live') || path.endsWith('/today-live.json'))
+      body = { updatedAt: ts, regions: {} };
+    else if (path.endsWith('/api/day/' + date) || path.endsWith('/data/today.json')) body = day;
+    else if (path.includes('/analyses/') || path.endsWith('rankings.json'))
+      body = { regions: {}, data: { regions: {} } };
+    else return route.continue();
+    return route.fulfill({ json: body });
+  });
+  await page.goto('/');
+  await expect(page.locator('#date-select')).toHaveValue(date);
+  await page.getByRole('button', {name:'VIC',exact:true}).click();
+  await page.locator('#system-tab').click();
+  await expect(page.getByText(/100 MW below LOR1/)).toBeVisible();
+  await page.getByText('Inspect demand').click();
+  await expect(page.getByRole('heading', { name: 'NSW · Demand' })).toBeVisible();
+  await expect(page.getByLabel('Interval ending')).toHaveValue('2');
+  await expect(page.locator('#ns-readout')).toContainText('+207 MW');
+  await page.getByRole('combobox', { name: 'Forecast run' }).selectOption({ label: '00:00' });
+  await expect(page.locator('#ns-readout')).toContainText('+197 MW');
+  await page.locator('#forecast-tab').click();
+  await expect(page.locator('#date-select')).toHaveValue(date);
+  await expect(page.getByRole('region', { name: /VIC — Demand forecast chart/ })).toBeVisible();
+  await expect(page.locator('.region-switcher .active')).toHaveText('VIC');
 });

@@ -248,9 +248,16 @@ async function handleApi(req: Request, env: RuntimeEnv): Promise<Response> {
     if (!date) return errorResponse(env, 400, "Trading date must be YYYY-MM-DD");
     if (!env.NEMWEB_BUCKET) return errorResponse(env, 503, "Archive unavailable");
     const body = await getJsonObject<JsonValue>(env, `diagnostics/${date}.json`);
-    return body == null
+    const response = body == null
       ? errorResponse(env, 404, "No diagnostic history")
       : jsonResponse(env, body, { cacheControl: "no-store" });
+    // The GitHub Pages mirror keeps using static files for the tracker.
+    // Only the diagnostics archive is served cross-origin there.
+    response.headers.set("Vary", "Origin");
+    if (req.headers.get("Origin") === "https://c-hat.github.io") {
+      response.headers.set("Access-Control-Allow-Origin", "https://c-hat.github.io");
+    }
+    return response;
   }
 
   const dayMatch = path.match(/^\/api\/day\/(\d{4}-\d{2}-\d{2})$/);

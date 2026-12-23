@@ -96,3 +96,7 @@ export function getAnalysis<TData = unknown>(id: string): Promise<AnalysisPayloa
 export function getDemandErrorRankings(): Promise<Rankings> {
   return getAnalysis<Rankings>('demand-forecast-error-ranking').then((payload) => payload.data);
 }
+
+export function getDiagnostics(date: string): Promise<import('./diagnostics').Archive> {
+  return fetchApiJson(`/api/diagnostics/${encodeURIComponent(date)}`);
+}

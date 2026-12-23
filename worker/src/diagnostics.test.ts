@@ -4,6 +4,7 @@ import worker from './index';
 
 test('diagnostics only reads a dated archive and distinguishes missing data', async () => {
   const env = {
+    ALLOWED_ORIGIN: 'https://nemweb.pages.dev',
     NEMWEB_BUCKET: {
       async get(key: string) {
         return key === 'diagnostics/2026-12-06.json'
@@ -19,4 +20,9 @@ test('diagnostics only reads a dated archive and distinguishes missing data', as
   const response = await get('2026-12-06');
   assert.deepEqual(await response.json(), { tradingDate: '2026-12-06' });
   assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), 'https://nemweb.pages.dev');
+  const mirror = await worker.fetch(new Request('https://example.com/api/diagnostics/2026-12-06', {
+    headers: { Origin: 'https://c-hat.github.io' },
+  }), env);
+  assert.equal(mirror.headers.get('Access-Control-Allow-Origin'), 'https://c-hat.github.io');
 });

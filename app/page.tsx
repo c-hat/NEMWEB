@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ForecastErrorChart from '@/components/ForecastErrorChart';
 import ForecastChart from '@/components/ForecastChart';
-import SystemContextPanel from '@/components/SystemContextPanel';
+import Vulnerability from '@/components/Vulnerability';
+import Diagnostics from '@/components/Diagnostics';
+import { type Measure, tradingSlot } from '@/lib/diagnostics';
+import './shift.css';
 import { downloadCsv, regionDataToCsv } from '@/lib/csv';
 import {
   buildNemRegion,
@@ -47,11 +50,40 @@ function sumNemForecast(cf: CurrentForecast): ForecastSeries | undefined {
   return { intervals: base.intervals, poe50 };
 }
 
+const tabs = [
+  ['forecast', 'Forecast tracker'],
+  ['system', 'System vulnerability'],
+  ['diagnostics', 'Forecast diagnostics'],
+] as const;
+
 export default function Home() {
-  const [activeView, setActiveView] = useState<'forecast' | 'meteorology'>('forecast');
+  const [activeView, setActiveView] = useState<(typeof tabs)[number][0]>('forecast');
+  const [measure, setMeasure] = useState<Measure>('demand');
+  const [target, setTarget] = useState<number | null>(null);
+  const [inspectionDate, setInspectionDate] = useState('');
   const [dates, setDates] = useState<string[]>([]);
-  const [selectedDate, setSelectedDate] = useState<string>('');
-  const [region, setRegion] = useState<SelectableRegion>('NEM');
+  // Opening diagnostics inherits the tracker selection. Exploring it never
+  // writes back to the tracker or alters its rollover behaviour.
+  const [trackerDate, setTrackerDate] = useState('');
+  const [trackerRegion, setTrackerRegion] = useState<SelectableRegion>('NEM');
+  const [reviewDate, setReviewDate] = useState('');
+  const [reviewRegion, setReviewRegion] = useState<SelectableRegion | null>(null);
+  const reviewing = activeView === 'diagnostics';
+  const selectedDate = reviewing && reviewDate ? reviewDate : trackerDate;
+  const setSelectedDate = reviewing ? setReviewDate : setTrackerDate;
+  const region = reviewing && reviewRegion ? reviewRegion : trackerRegion;
+  const setRegion = reviewing ? setReviewRegion : setTrackerRegion;
+
+  function switchView(view: typeof activeView) {
+    if (view === activeView) return;
+    if (view === 'forecast') {
+      setReviewDate('');
+      setReviewRegion(null);
+      setInspectionDate('');
+      setTarget(null);
+    }
+    setActiveView(view);
+  }
   const [day, setDay] = useState<DayData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -68,9 +100,11 @@ export default function Home() {
     if (!todayDate) return;
     const previous = previousTodayDate.current;
     previousTodayDate.current = todayDate;
-    setDates((current) => current.includes(todayDate) ? current : [...current, todayDate].sort());
+    setDates((current) => (current.includes(todayDate) ? current : [...current, todayDate].sort()));
     if (previous && previous !== todayDate) {
-      setSelectedDate((current) => current === previous ? todayDate : current);
+      setTrackerDate((current) => (current === previous ? todayDate : current));
+      setReviewDate((current) => (current === previous ? todayDate : current));
+      setInspectionDate((current) => current === todayDate ? '' : current);
     }
   }, [todayDate]);
 
@@ -117,11 +151,11 @@ export default function Home() {
           setInitialLiveDate(liveDate);
           setTodayData(usableToday);
           setDates(ascending);
-          setSelectedDate(usableToday.tradingDate);
+          setTrackerDate(usableToday.tradingDate);
         } else {
           setInitialLiveDate(liveDate);
           setDates(ascending);
-          setSelectedDate(latest.date || ascending[ascending.length - 1] || '');
+          setTrackerDate(latest.date || ascending[ascending.length - 1] || '');
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -204,23 +238,33 @@ export default function Home() {
     dates.length && dates[dates.length - 1] > todayISO ? dates[dates.length - 1] : todayISO;
 
   const regionData = useMemo(() => {
-    if (!day) return null;
+    if (!day || day.tradingDate !== selectedDate) return null;
     return region === 'NEM' ? buildNemRegion(day.regions) : day.regions[region];
-  }, [day, region]);
+  }, [day, region, selectedDate]);
 
   // Live view is active only when today.json is loaded and today is selected.
   // One hook fetches the whole live-data file (all regions, both metrics); it
   // no-ops when inactive. Region switches read from the file with no refetch.
   const isLive = !!todayDate && selectedDate === todayDate && !!todayData;
   const live = useLiveData(isLive);
-  const systemContext = useSystemContext(isLive && activeView === 'meteorology');
+  const systemContext = useSystemContext(activeView === 'system');
   const activeLiveDate = liveTradingDate(live.file) ?? initialLiveDate;
   const liveMatchesSelected = isLive && activeLiveDate === selectedDate;
   const liveRegion = liveMatchesSelected ? live.file?.regions[region] : undefined;
 
-  useEffect(() => {
-    if (!isLive && activeView === 'meteorology') setActiveView('forecast');
-  }, [activeView, isLive]);
+  function inspect(code: SelectableRegion, metric: Measure, ts: string) {
+    const { date, index } = tradingSlot(ts);
+    setMeasure(metric);
+    setTarget(index);
+    setReviewRegion(code);
+    setReviewDate(dateSet.has(date) ? date : '');
+    setInspectionDate(dateSet.has(date) ? '' : date);
+    setActiveView('diagnostics');
+    requestAnimationFrame(() => document.getElementById('diagnostics-tab')?.focus());
+  }
+
+  const inspecting = activeView === 'diagnostics' && !!inspectionDate;
+  const diagnosticDate = inspecting ? inspectionDate : selectedDate;
 
   // Current NEMWEB forecast for the selected region — demand and rooftop
   // have separate issuedAt timestamps so we build them independently.
@@ -254,136 +298,136 @@ export default function Home() {
       <header className="page-header">
         <h1>NEMWEB Forecast Tracker</h1>
         <p className="subtitle">
-          Half-hourly demand &amp; rooftop PV forecasts (POE bands) vs actuals
+          {activeView === 'forecast'
+            ? 'Half-hourly demand & rooftop PV forecasts (POE bands) vs actuals'
+            : activeView === 'system'
+              ? 'Current NEM outlook · All times AEST'
+              : 'Forecast revisions and actuals · All times AEST'}
         </p>
       </header>
 
       <nav className="workspace-tabs" role="tablist" aria-label="Workspace view">
-        <button
-          type="button"
-          role="tab"
-          id="forecast-tab"
-          aria-selected={activeView === 'forecast'}
-          aria-controls="forecast-panel"
-          className={activeView === 'forecast' ? 'active' : ''}
-          tabIndex={activeView === 'forecast' ? 0 : -1}
-          onClick={() => setActiveView('forecast')}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowRight' && isLive) {
+        {tabs.map(([id, label], index) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            id={`${id}-tab`}
+            aria-selected={activeView === id}
+            aria-controls={`${id}-panel`}
+            className={activeView === id ? 'active' : ''}
+            tabIndex={activeView === id ? 0 : -1}
+            onClick={() => switchView(id)}
+            onKeyDown={(event) => {
+              const delta = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+              if (!delta) return;
               event.preventDefault();
-              setActiveView('meteorology');
-              requestAnimationFrame(() => document.getElementById('meteorology-tab')?.focus());
-            }
-          }}
-        >
-          Forecast tracker
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="meteorology-tab"
-          aria-selected={activeView === 'meteorology'}
-          aria-controls="meteorology-panel"
-          className={activeView === 'meteorology' ? 'active' : ''}
-          tabIndex={activeView === 'meteorology' ? 0 : -1}
-          onClick={() => setActiveView('meteorology')}
-          onKeyDown={(event) => {
-            if (event.key === 'ArrowLeft') {
-              event.preventDefault();
-              setActiveView('forecast');
-              requestAnimationFrame(() => document.getElementById('forecast-tab')?.focus());
-            }
-          }}
-          disabled={!isLive}
-          title={isLive ? 'Open live solar and residual-demand context' : 'Meteorological context is available for the live trading day'}
-        >
-          Meteorological context <span>Live</span>
-        </button>
+              const next = tabs[(index + delta + tabs.length) % tabs.length][0];
+              switchView(next);
+              document.getElementById(`${next}-tab`)?.focus();
+            }}
+          >
+            {label}
+          </button>
+        ))}
       </nav>
 
-      <section className="controls">
-        <div className="control-group">
-          <label htmlFor="date-select">Trading date</label>
-          <div className="date-nav">
-            <button
-              type="button"
-              className="chevron"
-              onClick={() => hasPrev && setSelectedDate(dates[currentIndex - 1])}
-              disabled={!hasPrev}
-              aria-label="Previous day"
-            >
-              ‹
-            </button>
-            <input
-              type="date"
-              id="date-select"
-              className="date-input"
-              min={dates[0]}
-              max={maxDate}
-              value={selectedDate}
-              onChange={(e) => pickDate(e.target.value)}
-            />
-            <button
-              type="button"
-              className="chevron"
-              onClick={() => hasNext && setSelectedDate(dates[currentIndex + 1])}
-              disabled={!hasNext}
-              aria-label="Next day"
-            >
-              ›
-            </button>
-          </div>
-        </div>
-
-        <div className="control-group">
-          <label>Region</label>
-          <div className="region-switcher" role="group" aria-label="Region">
-            {SELECTABLE_REGIONS.map((r) => (
+      {activeView !== 'system' && (
+        <section className="controls">
+          <div className="control-group">
+            <label htmlFor="date-select">Trading date</label>
+            <div className="date-nav">
               <button
-                key={r}
                 type="button"
-                className={r === region ? 'active' : ''}
-                onClick={() => setRegion(r)}
+                className="chevron"
+                onClick={() => {
+                  setInspectionDate('');
+                  setSelectedDate(inspecting ? dates[dates.length - 1] : dates[currentIndex - 1]);
+                }}
+                disabled={inspecting ? !dates.length : !hasPrev}
+                aria-label="Previous day"
               >
-                {REGION_LABELS[r]}
+                ‹
               </button>
-            ))}
+              <input
+                type="date"
+                id="date-select"
+                className="date-input"
+                min={dates[0]}
+                max={inspecting ? inspectionDate : maxDate}
+                value={diagnosticDate}
+                onChange={(e) => {
+                  setInspectionDate('');
+                  pickDate(e.target.value);
+                }}
+              />
+              <button
+                type="button"
+                className="chevron"
+                onClick={() => hasNext && setSelectedDate(dates[currentIndex + 1])}
+                disabled={inspecting || !hasNext}
+                aria-label="Next day"
+              >
+                ›
+              </button>
+            </div>
           </div>
-        </div>
 
-        {activeView === 'forecast' && <div className="control-group errors-control">
-          <label htmlFor="errors-select">Largest demand errors</label>
-          <select
-            id="errors-select"
-            className="errors-select"
-            value={rankingList.some((e) => e.date === selectedDate) ? selectedDate : ''}
-            onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-            disabled={rankingList.length === 0}
-          >
-            <option value="" disabled>
-              {rankingList.length ? `Top ${rankingList.length} — ${REGION_LABELS[region]}` : 'No data'}
-            </option>
-            {rankingList.map((e, i) => (
-              <option key={e.date} value={e.date}>
-                {`${i + 1}. ${formatDisplayDate(e.date)} · ${Math.round(e.maeMw).toLocaleString('en-AU')} MW avg`}
+          <div className="control-group">
+            <label>Region</label>
+            <div className="region-switcher" role="group" aria-label="Region">
+              {SELECTABLE_REGIONS.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  className={r === region ? 'active' : ''}
+                  onClick={() => setRegion(r)}
+                >
+                  {REGION_LABELS[r]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="control-group errors-control">
+            <label htmlFor="errors-select">Largest demand errors</label>
+            <select
+              id="errors-select"
+              className="errors-select"
+              value={rankingList.some((e) => e.date === diagnosticDate) ? diagnosticDate : ''}
+              onChange={(e) => {
+                setInspectionDate('');
+                setSelectedDate(e.target.value);
+              }}
+              disabled={rankingList.length === 0}
+            >
+              <option value="" disabled>
+                {rankingList.length ? `Top ${rankingList.length} — ${REGION_LABELS[region]}` : 'No data'}
               </option>
-            ))}
-          </select>
-        </div>}
+              {rankingList.map((e, i) => (
+                <option key={e.date} value={e.date}>
+                  {`${i + 1}. ${formatDisplayDate(e.date)} · ${Math.round(e.maeMw).toLocaleString('en-AU')} MW avg`}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        {activeView === 'forecast' && <div className="control-group download-control">
-          <label>&nbsp;</label>
-          <button
-            type="button"
-            className="download-btn"
-            onClick={handleDownloadCsv}
-            disabled={!regionData}
-            title="Download the displayed day and region as CSV"
-          >
-            ↓ Download CSV
-          </button>
-        </div>}
-      </section>
+          {activeView === 'forecast' && (
+            <div className="control-group download-control">
+              <label>&nbsp;</label>
+              <button
+                type="button"
+                className="download-btn"
+                onClick={handleDownloadCsv}
+                disabled={!regionData}
+                title="Download the displayed day and region as CSV"
+              >
+                ↓ Download CSV
+              </button>
+            </div>
+          )}
+        </section>
+      )}
 
       {activeView === 'forecast' && day && day.forecastIssuedAt && (
         <p
@@ -396,23 +440,39 @@ export default function Home() {
         </p>
       )}
 
-      {error && <p className="error">Error loading data: {error}</p>}
+      {activeView === 'forecast' && error && <p className="error">Error loading data: {error}</p>}
       {activeView === 'forecast' && isLive && !day?.forecastIssuedAt && (
-        <p className="status" role="status">Day-ahead forecast bands are awaiting publication. Retrying automatically.</p>
+        <p className="status" role="status">
+          Day-ahead forecast bands are awaiting publication. Retrying automatically.
+        </p>
       )}
-      {loading && !error && <p className="status">Loading…</p>}
-
-      {!loading && !error && activeView === 'meteorology' && (
-        <section id="meteorology-panel" role="tabpanel" aria-labelledby="meteorology-tab">
-          {systemContext.context ? (
-            <SystemContextPanel
-              context={systemContext.context}
-              briefing={systemContext.briefing}
+      {loading && activeView === 'forecast' && !error && <p className="status">Loading…</p>}
+      {activeView === 'system' && (
+        <section id="system-panel" className="shift" role="tabpanel" aria-labelledby="system-tab">
+          <Vulnerability {...systemContext} inspect={inspect} />
+        </section>
+      )}
+      {activeView === 'diagnostics' && (
+        <section
+          id="diagnostics-panel"
+          className="shift"
+          role="tabpanel"
+          aria-labelledby="diagnostics-tab"
+        >
+          {diagnosticDate ? (
+            <Diagnostics
+              key={`${diagnosticDate}-${region}-${measure}`}
+              date={diagnosticDate}
               region={region}
-              stale={systemContext.stale}
+              measure={measure}
+              setMeasure={setMeasure}
+              target={target}
+              setTarget={setTarget}
+              data={day?.tradingDate === diagnosticDate ? regionData : null}
+              live={!inspecting && liveMatchesSelected ? live.file : null}
             />
           ) : (
-            <p className="status">Loading live meteorological context…</p>
+            <p className="status">{error || 'Loading trading dates…'}</p>
           )}
         </section>
       )}

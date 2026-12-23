@@ -44,6 +44,8 @@ jobs:
       - name: Build static export
         env:
           # Project Pages serve under /<repo>, so prefix assets and data fetches.
+          # Only the new diagnostics view needs the archive from the Worker.
+          NEXT_PUBLIC_API_BASE_URL: ${{ vars.NEMWEB_API_BASE_URL }}
           NEXT_PUBLIC_BASE_PATH: /${{ github.event.repository.name }}
         run: npm run build
       - name: Disable Jekyll so _next/ assets are served
