@@ -380,7 +380,7 @@
   .shift .ns-watchrow {
     display: block;
   }
-  .shift .ns-watchrow small {
+  .shift .ns-watchrow > div:first-child small {
     display: inline;
     margin-left: 9px;
   }
@@ -457,9 +457,6 @@
   }
   .shift .ns-watchrow small br {
     display: none;
-  }
-  .shift .ns-watchrow small {
-    white-space: pre;
   }
 }
 .shift .ns-notices summary {

@@ -124,9 +124,15 @@ test('links reserve inspection and historical revisions, retaining date and regi
       body = {
         updatedAt: '2026-12-06T00:15:00+10:00',
         sources: {},
+        recentDemand: { NSW1: Array(60).fill([400, 500, 750]) },
         reserve: {
           regions: {
-            NSW1: { intervals: [{ ts, lor1Mw: 1000, maxSpareCapacityMw: 900, lorCondition: 1 }] },
+            NSW1: {
+              intervals: [
+                { ts: day.regions.NSW1.demand.intervals[1], demandPoe50Mw: 500, windUigfMw: 0, solarUigfMw: 0 },
+                { ts, lor1Mw: 1000, maxSpareCapacityMw: 900, lorCondition: 1, demandPoe50Mw: 700, windUigfMw: 0, solarUigfMw: 0 },
+              ],
+            },
           },
         },
       };
@@ -143,7 +149,10 @@ test('links reserve inspection and historical revisions, retaining date and regi
   await page.getByRole('button', {name:'VIC',exact:true}).click();
   await page.locator('#system-tab').click();
   await expect(page.getByText(/100 MW below LOR1/)).toBeVisible();
-  await page.getByText('Inspect demand').click();
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(page.getByText(/60 of 60 recent days/)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.body.scrollWidth)).toBe(360);
+  await page.locator('.ns-focus').getByText('Inspect demand').click();
   await expect(page.getByRole('heading', { name: 'NSW · Demand' })).toBeVisible();
   await expect(page.getByLabel('Interval ending')).toHaveValue('2');
   await expect(page.locator('#ns-readout')).toContainText('+207 MW');
