@@ -1,0 +1,60 @@
+name: forecast diagnostics
+
+# Use a separate job so archive availability never holds up the live tracker.
+on:
+  schedule:
+    - cron: '8,38 * * * *'
+  workflow_dispatch:
+    inputs:
+      start:
+        description: First AEST trading date (YYYY-MM-DD). Leave blank for rolling updates.
+        type: string
+      end:
+        description: Last trading date, inclusive
+        type: string
+      monthly:
+        description: Recover older MMSDM vintages (maximum 31 days)
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+concurrency:
+  group: diagnostics
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    if: vars.NEMWEB_API_BASE_URL != '' && vars.NEMWEB_R2_BUCKET != ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - run: npm ci
+        working-directory: worker
+      - name: Retain missing forecast runs and interval observations
+        env:
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+          MONTHLY: ${{ inputs.monthly }}
+          API: ${{ vars.NEMWEB_API_BASE_URL }}
+          BUCKET: ${{ vars.NEMWEB_R2_BUCKET }}
+          DATABASE: ${{ vars.NEMWEB_D1_DATABASE_NAME }}
+          PUBLISH_D1: ${{ vars.NEMWEB_PUBLISH_D1 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl --fail --retry 3 --user-agent "nemweb-forecast-tracker/1.0" "$API/api/system-context" -o system-context.json
+          args=(--api "$API" --bucket "$BUCKET" --out diagnostics --context system-context.json)
+          if [ -n "$START" ]; then
+            args+=(--start "$START")
+            if [ -n "$END" ]; then args+=(--end "$END"); fi
+            if [ "$MONTHLY" = true ]; then args+=(--monthly); fi
+          fi
+          if [ "$PUBLISH_D1" = true ]; then args+=(--database "${DATABASE:?}"); fi
+          uv run scripts/diagnostics.py "${args[@]}"

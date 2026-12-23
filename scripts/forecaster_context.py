@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
+import json
+from pathlib import Path
 
 
 AEST = timezone(timedelta(hours=10))
@@ -292,12 +294,34 @@ def parse_dispatch_context(tables: dict[str, list[dict[str, str]]]) -> dict[str,
     }
 
 
+def recent_demand(directory: Path, now: datetime) -> dict[str, list]:
+    """Compact prior operational profiles for comparisons with PASA demand ramps."""
+    profiles = {region: [] for region in REGIONS}
+    for offset in range(1, 61):
+        date = now.astimezone(AEST).date() - timedelta(days=offset)
+        path = directory / f"{date}.json"
+        if not path.exists():
+            continue
+        try:
+            day = json.loads(path.read_text(encoding="utf-8"))
+            if day["tradingDate"] != str(date):
+                continue
+            for region in REGIONS:
+                values = day["regions"][region]["demand"]["actual"]
+                if len(values) == 48:
+                    profiles[region].append(values)
+        except (ValueError, TypeError, KeyError, OSError):
+            continue
+    return profiles
+
+
 def parse_reserve_context(
-    tables: dict[str, list[dict[str, str]]], now: datetime
+    tables: dict[str, list[dict[str, str]]], now: datetime,
+    report: str = "PDPASA", hours: int = 24,
 ) -> dict[str, Any]:
-    rows = table_rows(tables, "PDPASA_REGIONSOLUTION")
+    rows = table_rows(tables, f"{report}_REGIONSOLUTION")
     run_at: str | None = None
-    horizon_end = now.astimezone(AEST) + timedelta(hours=24)
+    horizon_end = now.astimezone(AEST) + timedelta(hours=hours)
     regions: dict[str, list[dict[str, Any]]] = {region: [] for region in REGIONS}
     for row in rows:
         if row.get("RUNTYPE") != "LOR":
@@ -312,7 +336,9 @@ def parse_reserve_context(
                 "ts": interval_dt.strftime("%Y-%m-%dT%H:%M:%S+10:00"),
                 "surplusReserveMw": number(row, "SURPLUSRESERVE"),
                 "maxSpareCapacityMw": number(row, "MAXSPARECAPACITY"),
-                "lorCondition": integer(row, "LORCONDITION"),
+                "lorCondition": number(row, "LORCONDITION"),
+                "lor1Mw": number(row, "CALCULATEDLOR1LEVEL"),
+                "lor2Mw": number(row, "CALCULATEDLOR2LEVEL"),
                 "demandPoe50Mw": number(row, "DEMAND50"),
                 "windUigfMw": number(row, "SS_WIND_UIGF"),
                 "solarUigfMw": number(row, "SS_SOLAR_UIGF"),
@@ -327,10 +353,10 @@ def parse_reserve_context(
         summaries[region] = {
             "minimumSurplusReserveMw": minimum["surplusReserveMw"] if minimum else None,
             "minimumAt": minimum["ts"] if minimum else None,
-            "worstLorCondition": max((item["lorCondition"] for item in intervals), default=0),
+            "worstLorCondition": max((item["lorCondition"] or 0 for item in intervals), default=0),
             "intervals": intervals,
         }
-    return {"runAt": run_at, "horizonHours": 24, "regions": summaries}
+    return {"runAt": run_at, "horizonHours": hours, "regions": summaries}
 
 
 def latest_value(points: list[dict[str, Any]]) -> tuple[str | None, float | None]:

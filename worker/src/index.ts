@@ -243,6 +243,16 @@ async function handleApi(req: Request, env: RuntimeEnv): Promise<Response> {
       : jsonResponse(env, body, { cacheControl: "public, max-age=300" });
   }
 
+  if (path.startsWith("/api/diagnostics/")) {
+    const date = path.match(/^\/api\/diagnostics\/(\d{4}-\d{2}-\d{2})$/)?.[1];
+    if (!date) return errorResponse(env, 400, "Trading date must be YYYY-MM-DD");
+    if (!env.NEMWEB_BUCKET) return errorResponse(env, 503, "Archive unavailable");
+    const body = await getJsonObject<JsonValue>(env, `diagnostics/${date}.json`);
+    return body == null
+      ? errorResponse(env, 404, "No diagnostic history")
+      : jsonResponse(env, body, { cacheControl: "no-store" });
+  }
+
   const dayMatch = path.match(/^\/api\/day\/(\d{4}-\d{2}-\d{2})$/);
   if (dayMatch) {
     const date = dayMatch[1];

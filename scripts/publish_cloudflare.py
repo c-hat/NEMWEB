@@ -306,7 +306,7 @@ def availability_statement(
     date: str,
     status: str,
     r2_key: str,
-    run_id: str,
+    run_id: str | None,
     quality: dict[str, Any] | None = None,
 ) -> str:
     return statement(

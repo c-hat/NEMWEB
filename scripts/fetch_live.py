@@ -78,6 +78,7 @@ try:
         parse_duid_scada,
         parse_facility_metadata,
         parse_reserve_context,
+        recent_demand,
         parse_rooftop_area_actual,
         parse_rooftop_area_forecast,
     )
@@ -91,6 +92,7 @@ except ModuleNotFoundError:  # importlib-based tests load the script outside scr
         parse_duid_scada,
         parse_facility_metadata,
         parse_reserve_context,
+        recent_demand,
         parse_rooftop_area_actual,
         parse_rooftop_area_forecast,
     )
@@ -102,7 +104,7 @@ log = logging.getLogger("fetch_live")
 AEST = timezone(timedelta(hours=10))
 
 OE_BASE = "https://api.openelectricity.org.au"
-# 5-minute operational demand (DISPATCHREGIONSUM.TOTALDEMAND), all regions.
+# 5-minute scheduled demand (DISPATCHREGIONSUM.TOTALDEMAND), all regions.
 DEMAND_PATH = "/v4/market/network/NEM"
 
 NEMWEB_BASE = "https://nemweb.com.au"
@@ -113,6 +115,7 @@ ROOFTOP_ACTUAL_AREA_PATH = "Reports/CURRENT/ROOFTOP_PV/ACTUAL_AREA/"
 ROOFTOP_FORECAST_AREA_PATH = "Reports/CURRENT/ROOFTOP_PV/FORECAST_AREA/"
 DISPATCH_SCADA_PATH = "Reports/CURRENT/Dispatch_SCADA/"
 DISPATCHIS_PATH = "Reports/CURRENT/DispatchIS_Reports/"
+STPASA_PATH = "Reports/CURRENT/Short_Term_PASA_Reports/"
 PDPASA_PATH = "Reports/CURRENT/PDPASA/"
 
 REGIONS = ["NSW1", "VIC1", "QLD1", "SA1", "TAS1"]
@@ -358,6 +361,37 @@ def _parse_aest_ts(s: str) -> datetime | None:
 
 
 # --- NEMWEB data fetchers ------------------------------------------------
+
+def parse_notice(body: str) -> dict:
+    def field(label):
+        match = re.search(rf"^{label}[ \t]*:[ \t]*(.*)$", body, re.M)
+        return match.group(1).strip() if match else ""
+
+    issued = datetime.strptime(field("Creation Date"), "%d/%m/%Y %H:%M:%S").replace(tzinfo=AEST)
+    return {"id": field("Notice ID"), "issuedAt": issued.isoformat(),
+            "type": field("Notice Type ID"), "title": field("External Reference"),
+            "references": re.findall(r"(?:notice|MN)\s*#?\s*(\d{5,})", body, re.I)}
+
+
+def recent_notices(session: requests.Session, previous: list, now: datetime) -> list:
+    url = f"{NEMWEB_BASE}/Reports/CURRENT/Market_Notice/"
+    listing = session.get(url, timeout=20)
+    listing.raise_for_status()
+    files = re.findall(r'NEMITWEB1_MKTNOTICE_(\d{8})\.R(\d+)', listing.text)
+    if not files:
+        raise ValueError("Missing notice index")
+    cached = {item["id"]: item for item in previous}
+    items = []
+    for date, key in sorted(set(files), reverse=True)[:15]:
+        if date < (now - timedelta(days=1)).strftime("%Y%m%d"):
+            continue
+        if key not in cached:
+            response = session.get(f"{url}NEMITWEB1_MKTNOTICE_{date}.R{key}", timeout=12)
+            response.raise_for_status()
+            cached[key] = parse_notice(response.text)
+        items.append(cached[key])
+    return items
+
 
 def fetch_rooftop_actual_nemweb(session: requests.Session, today_str: str) -> dict[str, list[dict]]:
     """Fetch today's rooftop PV actuals (TYPE=MEASUREMENT) from NEMWEB."""
@@ -903,6 +937,24 @@ def main(argv: list[str]) -> int:
         except Exception as exc:
             source_error("dispatchContext", exc)
 
+        outlook = dict((previous_context or {}).get("outlook") or {})
+        try:
+            _, tables = _fetch_latest_nemweb_tables(nem_sess, STPASA_PATH)
+            st = parse_reserve_context(tables, now_aest, "STPASA", 168)
+            if not st["runAt"]:
+                raise ValueError("Empty ST PASA LOR report")
+            outlook["st"] = st
+            sources["stReserve"] = {"updatedAt": st["runAt"], "status": "current", "cadence": "1h"}
+        except Exception as exc:
+            source_error("stReserve", exc)
+
+        notices = (previous_context or {}).get("notices", [])
+        try:
+            notices = recent_notices(nem_sess, notices, now_aest)
+            sources["notices"] = {"updatedAt": updated_at, "status": "current"}
+        except Exception as exc:
+            source_error("notices", exc)
+
         reserve_context = (previous_context or {}).get("reserve") or {
             "runAt": None,
             "horizonHours": 24,
@@ -911,8 +963,10 @@ def main(argv: list[str]) -> int:
         try:
             reserve_issued, tables = _fetch_latest_nemweb_tables(nem_sess, PDPASA_PATH)
             parsed_reserve = parse_reserve_context(tables, now_aest)
-            if parsed_reserve.get("regions"):
-                reserve_context = parsed_reserve
+            if not parsed_reserve["runAt"]:
+                raise ValueError("Empty PD PASA LOR report")
+            reserve_context = parsed_reserve
+            outlook["pd"] = parse_reserve_context(tables, now_aest, hours=168)
             sources["reserve"] = {
                 "updatedAt": parsed_reserve.get("runAt") or reserve_issued,
                 "status": "current",
@@ -938,7 +992,10 @@ def main(argv: list[str]) -> int:
             today,
         )
         system_context = {
-            "schemaVersion": "1.2.0",
+            "schemaVersion": "1.3.0",
+            "outlook": outlook,
+            "recentDemand": recent_demand(Path(__file__).resolve().parents[1] / "public/data", now_aest),
+            "notices": notices,
             "updatedAt": updated_at,
             "tradingDate": today,
             "sources": sources,
