@@ -452,7 +452,8 @@ documented as stable public API fields.
 
 ### Recovery and publication
 
-The independent forecast diagnostics workflow runs twice an hour. Each pass
+The Worker dispatches the independent forecast diagnostics workflow at :10
+and :40 every hour after the half-hour reports are published. Each pass
 reads existing dated objects via the Worker, fills missing reports from AEMO
 and retains their original collection timestamps. Deploy the read route first.
 The rolling job includes tomorrow once reports start covering it and revisits
@@ -478,9 +479,20 @@ It omits operational demand vintages because the monthly data does not establish
 the full revision sequence. In this mode `timing: monthly-proxy` marks a
 conservative estimate using the later of run time and LASTCHANGED in
 `generatedAt`. The separate `firstSeenAt` is the collector timestamp.
-Mapped output is the sum of tagged plant readings at the interval end. It may
-have different coverage from the semi-scheduled fleet. Do not interpret
-its difference from UIGF as a weather forecast error.
+
+Regional wind and utility solar `observations` have a `target` array and
+`unitsAtEnd` keyed by DUID. A 09:30 dispatch target uses the 09:30
+DISPATCH_REGIONSUM. The matching instantaneous reading is the start of the
+09:35 DISPATCH_UNIT_SCADA interval. This includes next-day 00:05 for 24:00.
+Ignore legacy `plants` arrays, which sample five minutes earlier.
+Actuals* sum tagged units with complete readings. Coverage of the forecast
+and dispatch fleet is unverified. Differences from UIGF alone cannot
+establish a weather forecast error.
+
+For recent days `observations.demand` and `observations.rooftopPv` store
+regional `actual` arrays keyed by INTERVAL_DATETIME. A rooftop measurement
+published at 10:00 typically describes the 09:30 end. Missing data remains
+null. An eligible forecast may overlap its actual for comparison.
 
 System context includes `recentDemand` for the previous 60 days when available.
 The outlook compares absolute operational demand changes over the same window.

@@ -23,12 +23,17 @@ else:
 AEST, REGIONS = live.AEST, live.REGIONS
 HALF = timedelta(minutes=30)
 DAY = timedelta(days=1)
+DISPATCH_INTERVAL = timedelta(minutes=5)
+# File labels relative to the observation. Rooftop rows have their own
+# INTERVAL_DATETIME. SCADA is sampled at the start of a dispatch interval.
+FILE_DELAY = {"scada": DISPATCH_INTERVAL, "rooftopActual": HALF}
 SOURCES = {
     "demand": ("Operational_Demand/FORECAST_HH", "OPERATIONAL_DEMAND_FORECAST", {"demand": "OPERATIONAL_DEMAND_POE50"}),
     "rooftopPv": ("ROOFTOP_PV/FORECAST", "ROOFTOP_FORECAST", {"rooftopPv": "POWERPOE50"}),
     "pd": ("PDPASA", "PDPASA_REGIONSOLUTION", {"wind": "SS_WIND_UIGF", "solar": "SS_SOLAR_UIGF"}),
     "st": ("Short_Term_PASA_Reports", "STPASA_REGIONSOLUTION", {"wind": "SS_WIND_UIGF", "solar": "SS_SOLAR_UIGF"}),
     "operational": ("Operational_Demand/ACTUAL_HH", "OPERATIONAL_DEMAND_ACTUAL", {}),
+    "rooftopActual": ("ROOFTOP_PV/ACTUAL", "ROOFTOP_ACTUAL", {}),
     "scada": ("Dispatch_SCADA", "DISPATCH_UNIT_SCADA", {}),
     "dispatch": ("DispatchIS_Reports", "DISPATCH_REGIONSUM", {}),
 }
@@ -98,14 +103,22 @@ def add_file(day, start, source, filename, content, assets):
 def add_observations(day, start, source, rows, assets):
     """Keep regional targets separate from output of identified stations."""
     for row in rows:
-        timestamp = row["INTERVAL_DATETIME"] if source == "operational" else row["SETTLEMENTDATE"]
-        index = slot(live._parse_aest_ts(timestamp), start)
+        regional = source in ("operational", "rooftopActual")
+        timestamp = live._parse_aest_ts(row["INTERVAL_DATETIME" if regional else "SETTLEMENTDATE"])
+        if timestamp and source == "scada":
+            timestamp -= DISPATCH_INTERVAL
+        index = slot(timestamp, start)
         if index is None:
             continue
-        if source == "operational":
+        if regional:
+            metric, column = "demand", "OPERATIONAL_DEMAND"
+            if source == "rooftopActual":
+                if row.get("TYPE") != "MEASUREMENT":
+                    continue
+                metric, column = "rooftopPv", "POWER"
             if row["REGIONID"] in REGIONS:
-                region = day["observations"].setdefault("demand", {}).setdefault(row["REGIONID"], {})
-                region.setdefault("actual", [None]*48)[index] = number(row.get("OPERATIONAL_DEMAND"))
+                region = day["observations"].setdefault(metric, {}).setdefault(row["REGIONID"], {})
+                region.setdefault("actual", [None]*48)[index] = number(row.get(column))
         elif source == "dispatch":
             if row["INTERVENTION"] != "0" or row["REGIONID"] not in REGIONS:
                 continue
@@ -120,7 +133,7 @@ def add_observations(day, start, source, rows, assets):
             if not metric or asset.get("region") not in REGIONS or value is None:
                 continue
             region = day["observations"].setdefault(metric, {}).setdefault(asset["region"], {})
-            region.setdefault("plants", {}).setdefault(duid, [None]*48)[index] = value
+            region.setdefault("unitsAtEnd", {}).setdefault(duid, [None]*48)[index] = value
 
 
 class Reports:
@@ -149,14 +162,17 @@ class Reports:
         # Tomorrow can already be inspected in the rolling 24-hour outlook
         # before the day-ahead cutoff. Keep those provisional runs too.
         lead = DAY if start.date() > datetime.now(AEST).date() else timedelta(hours=10)
-        low = start - lead if SOURCES[source][2] else start + HALF
-        high = start + DAY
+        delay = FILE_DELAY.get(source, timedelta())
+        low = start - lead if SOURCES[source][2] else start + HALF + delay
+        high = start + DAY + delay
 
         def wanted(name):
             stamp = live._parse_nemweb_ts(name)
             if not stamp or not low <= stamp <= high or name in known:
                 return False
-            return bool(SOURCES[source][2]) or stamp.minute in (0, 30)
+            if source == "rooftopActual" and "_MEASUREMENT_" not in name.upper():
+                return False
+            return bool(SOURCES[source][2]) or slot(stamp - delay, start) is not None
 
         if low > datetime.now(AEST) + HALF:
             return
@@ -191,7 +207,10 @@ def monthly_files(reports, source, first, last, assets):
         return
     table = MONTHLY[source]
     month = (first - DAY if SOURCES[source][2] else first).replace(day=1)
-    while month <= last:
+    # Midnight's SCADA sample belongs to the next month's 00:05 report.
+    shift = DISPATCH_INTERVAL if source == "scada" else timedelta()
+    endings = ("05:00", "35:00") if source == "scada" else ("00:00", "30:00")
+    while month <= (last + DAY if source == "scada" else last):
         key = month.strftime("%Y%m")
         url = (f"{live.NEMWEB_BASE}/Data_Archive/Wholesale_Electricity/MMSDM/{month.year}/"
                f"MMSDM_{month:%Y_%m}/MMSDM_Historical_Data_SQLLoader/DATA/"
@@ -204,17 +223,18 @@ def monthly_files(reports, source, first, last, assets):
             rows = csv.reader(stream)
             header = next(r for r in rows if r[0] == "I")
             index = header.index("INTERVAL_DATETIME" if SOURCES[source][2] else "SETTLEMENTDATE")
-            low, high = first.strftime("%Y/%m/%d 00:00:00"), (last+DAY).strftime("%Y/%m/%d 00:00:00")
+            low, high = [(datetime.combine(d, time()) + shift).strftime("%Y/%m/%d %H:%M:%S")
+                         for d in (first, last + DAY)]
             for values in rows:
                 if not values or values[0] != "D":
                     continue
                 raw = values[index]
-                if not low < raw <= high or raw[-5:] not in ("00:00", "30:00"):
+                if not low < raw <= high or raw[-5:] not in endings:
                     continue
                 if source == "scada" and values[5] not in assets:
                     continue
                 target = datetime.fromisoformat(raw.replace("/", "-")).replace(tzinfo=AEST)
-                trade = (target-HALF).date()
+                trade = (target-shift-HALF).date()
                 start = datetime.combine(trade, time(), AEST)
                 row = dict(zip(header[4:], values[4:]))
                 data = windows.setdefault(trade, {"observations": {}, "runs": {}})
@@ -254,7 +274,14 @@ def merge_monthly(day, filename, data):
         for code, obs in regions.items():
             existing = day["observations"].setdefault(metric, {}).setdefault(code, {})
             for field, series in obs.items():
-                existing.setdefault(field, series)
+                if field == "unitsAtEnd":
+                    for duid, samples in series.items():
+                        merged = existing.setdefault(field, {}).setdefault(duid, [None]*48)
+                        for i, value in enumerate(samples):
+                            if value is not None and merged[i] is None:
+                                merged[i] = value
+                else:
+                    existing.setdefault(field, series)
     if filename not in day["files"]:
         day["files"].append(filename)
 
@@ -371,12 +398,12 @@ def main():
             raise ValueError("Wrong archive date")
         previous_files = len(day["files"])
         for filename, data in recovered.get(trading_date, []):
-            if filename not in day["files"]:
+            if filename not in day["files"] or filename.startswith("DISPATCH_UNIT_SCADA-"):
                 merge_monthly(day, filename, data)
         known = set(day["files"])
         for source in ([] if args.monthly else args.sources):
             # Dated tracker files already supply operational demand for past days.
-            if source == "operational" and trading_date < now.date() - DAY:
+            if source in ("operational", "rooftopActual") and trading_date < now.date() - DAY:
                 continue
             if not SOURCES[source][2] and start > now:
                 continue

@@ -41,6 +41,14 @@ test('cron publishes from midnight, retries missing plumes and preserves the liv
   await worker.scheduled({} as ScheduledController, env, {} as ExecutionContext);
   assert.equal(calls.some((url) => url.includes('forecast-plumes.yml')), true);
   assert.equal(calls.some((url) => url.includes('live-data.yml')), hour >= 6);
+  assert.equal(calls.some((url) => url.includes('diagnostics.yml')), false);
+  for (const minute of [10, 20, 30, 40, 50]) {
+    calls.length = 0;
+    const event = { scheduledTime: now.getTime() + minute * 60000 } as ScheduledController;
+    await worker.scheduled(event, env, {} as ExecutionContext);
+    assert.equal(calls.some((url) => url.includes('diagnostics.yml')), [10, 40].includes(minute));
+    assert.equal(calls.some((url) => url.includes('live-data.yml')), false);
+  }
   calls.length = 0;
   body = plume(date);
   await worker.scheduled({} as ScheduledController, env, {} as ExecutionContext);

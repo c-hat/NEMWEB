@@ -75,3 +75,57 @@ D,ROOFTOP,FORECAST,1,2025/06/01 17:30:00,NSW1,2025/06/02 00:30:00,1,2025/06/01 1
     assert first["timing"] == "monthly-proxy"
     assert first["generatedAt"] == first["runAt"]
     assert second["generatedAt"] == "2025-06-01T17:31:00+10:00"
+
+
+def test_end_of_interval_alignment_uses_different_scada_and_dispatch_files(tmp_path):
+    start = datetime(2026, 12, 24, tzinfo=d.AEST)
+    assets = {"A": {"fueltech": "wind", "region": "NSW1"}}
+    day = {"observations": {}}
+    reports = d.Reports(tmp_path)
+    items = []
+    for minute in (0, 5, 30, 35):
+        name = f"PUBLIC_DISPATCHSCADA_2026122409{minute:02}_0000000555765146.zip"
+        (tmp_path / name).write_bytes(b"")
+        items.append({"ts": live._parse_nemweb_ts(name), "filename": name})
+        row = {"SETTLEMENTDATE": f"2026/12/24 09:{minute:02}:00", "DUID": "A",
+               "SCADAVALUE": str(minute), "INTERVENTION": "0", "REGIONID": "NSW1",
+               "SS_WIND_CLEAREDMW": str(100+minute)}
+        for source in ("scada", "dispatch"):
+            d.add_observations(day, start, source, [row], assets)
+    reports.listing = lambda source, directory: items if directory == "CURRENT" else []
+    for source, expected in [("scada", [5, 35]), ("dispatch", [0, 30])]:
+        files = reports.files(source, start, set())
+        assert [live._parse_nemweb_ts(name).minute for name, _ in files] == expected
+    region = day["observations"]["wind"]["NSW1"]
+    assert region["target"][17:19] == [100, 130]
+    assert region["unitsAtEnd"]["A"][17:19] == [5, 35]
+
+
+def test_rooftop_report_label_is_later_than_measurement():
+    start = datetime(2026, 12, 24, tzinfo=d.AEST)
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w") as z:
+        z.writestr("actual.CSV", """C,NEMP.WORLD,ROOFTOP_PV_ACTUAL_MEASUREMENT,AEMO,PUBLIC,2026/12/24,09:30:05
+I,ROOFTOP,ACTUAL,2,INTERVAL_DATETIME,REGIONID,POWER,QI,TYPE,LASTCHANGED
+D,ROOFTOP,ACTUAL,2,2026/12/24 09:00:00,VIC1,1386.594,1,MEASUREMENT,2026/12/24 09:19:05
+D,ROOFTOP,ACTUAL,2,2026/12/24 09:00:00,VIC1,1300,1,SATELLITE,2026/12/24 09:19:05
+""")
+    day = {"observations": {}}
+    d.add_file(day, start, "rooftopActual", "PUBLIC_ROOFTOP_PV_ACTUAL_MEASUREMENT_20261224093000_0000000555768885.zip", content.getvalue(), {})
+    assert day["observations"]["rooftopPv"]["VIC1"]["actual"][17:19] == [1386.59, None]
+
+
+def test_monthly_end_samples_span_midnight_and_do_not_reuse_legacy_plants(tmp_path):
+    date = datetime(2025, 6, 30).date()
+    assets = {"A": {"fueltech": "solar_utility", "region": "VIC1"}}
+    for month, stamp, mw in [("06", "06/30 23:35", 7), ("07", "07/01 00:05", 0)]:
+        with zipfile.ZipFile(tmp_path / f"DISPATCH_UNIT_SCADA-2025{month}.zip", "w") as z:
+            z.writestr("data.csv", f"""I,DISPATCH,UNIT_SCADA,1,SETTLEMENTDATE,DUID,SCADAVALUE
+D,DISPATCH,UNIT_SCADA,1,2025/{stamp}:00,A,{mw}
+D,DISPATCH,UNIT_SCADA,1,2025/07/01 00:00:00,A,99
+""")
+    day = {"observations": {"solar": {"VIC1": {"plants": {"A": [99]*48}}}}, "runs": [], "files": []}
+    for trade, filename, data in d.monthly_files(d.Reports(tmp_path), "scada", date, date, assets):
+        assert trade == date
+        d.merge_monthly(day, filename, data)
+    assert day["observations"]["solar"]["VIC1"]["unitsAtEnd"]["A"][-3:] == [None, 7, 0]

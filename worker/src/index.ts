@@ -393,7 +393,7 @@ async function handleApi(req: Request, env: RuntimeEnv): Promise<Response> {
 
 export default {
   // Cloudflare cron trigger (see triggers.crons in wrangler.jsonc).
-  async scheduled(_event: ScheduledController, env: RuntimeEnv, _ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledController, env: RuntimeEnv, _ctx: ExecutionContext): Promise<void> {
     const now = new Date();
     const h = aestHour(now);
     if (!env.GH_DISPATCH_TOKEN) {
@@ -401,8 +401,13 @@ export default {
       return;
     }
     const ref = env.WORKFLOW_REF || DEFAULT_WORKFLOW_REF;
+    const minute = new Date(event.scheduledTime ?? now.getTime()).getUTCMinutes();
     await Promise.all([
       refreshForecast(env, env.GH_DISPATCH_TOKEN, ref, aestDate(now)),
+      // Let AEMO publish the half-hour files before collecting diagnostics.
+      minute % 30 === 10
+        ? dispatchWorkflow(env.GH_DISPATCH_TOKEN, ref, 'diagnostics.yml')
+        : Promise.resolve(),
       h >= ACTIVE_START_AEST
         ? dispatchWorkflow(env.GH_DISPATCH_TOKEN, ref, WORKFLOW)
         : Promise.resolve(),

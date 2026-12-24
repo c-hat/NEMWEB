@@ -2,8 +2,7 @@ name: forecast diagnostics
 
 # Use a separate job so archive availability never holds up the live tracker.
 on:
-  schedule:
-    - cron: '8,38 * * * *'
+  # Dispatched by the Worker at :10 and :40 after AEMO publishes each half-hour.
   workflow_dispatch:
     inputs:
       start:
