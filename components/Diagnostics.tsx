@@ -5,6 +5,7 @@ import { formatIssued, REGION_LABELS, type RegionData, type SelectableRegion } f
 import type { LiveFile } from '@/lib/live';
 import {
   clock,
+  comparisonSlot,
   diff,
   evolution,
   fetchArchive,
@@ -63,16 +64,24 @@ export default function Diagnostics({
     };
   }, [date]);
 
-  const p = profile(date, region, measure, data, live, archive);
+  const loadProfile = (metric: Measure) => profile(date, region, metric, data, live, archive);
+  const demandProfile = loadProfile('demand');
+  const pvProfile = loadProfile('rooftopPv');
+  const p =
+    measure === 'demand' ? demandProfile : measure === 'rooftopPv' ? pvProfile : loadProfile(measure);
   const generation = measure === 'wind' || measure === 'solar';
+  const actualLabel = generation ? 'Actuals*' : 'Actuals';
   const last = p.actual.findLastIndex((v) => v != null);
-  const i = target ?? (last < 0 ? 34 : last);
+  const i = target ?? comparisonSlot(p.start, demandProfile.actual, pvProfile.actual);
   const { rows, late, eligible } = evolution(p, i);
   const selected = picked == null || rows[picked]?.value == null ? rows.length - 1 : picked;
   const { run, value } = rows[selected];
   const base = p.baseline[i],
     actual = p.actual[i];
-  const pending = p.start + (i + 1) * half > Date.now();
+  const end = p.start + (i + 1) * half;
+  const pending = end > Date.now();
+  const awaitingPv =
+    measure === 'rooftopPv' && !pending && actual == null && Date.now() < end + half + 10 * 60000;
   const gap = diff(actual, value);
   const revision = run ? diff(value, base) : null;
   const missing = rows.slice(1).some((row) => row.value == null);
@@ -98,14 +107,10 @@ export default function Diagnostics({
     ...(generation
       ? [{ name: 'Dispatch target', color: '#766397', values: p.dispatch, dashed: true }]
       : []),
-    { name: generation ? 'Mapped output' : 'Actual', color: 'var(--ink)', values: p.actual },
+    { name: actualLabel, color: 'var(--ink)', values: p.actual },
   ];
-  function error(metric: Measure) {
-    const companion = profile(date, region, metric, data, live, archive);
-    return diff(companion.actual[i], companion.baseline[i]);
-  }
-  const demand = error('demand'),
-    rooftop = error('rooftopPv');
+  const demand = diff(demandProfile.actual[i], demandProfile.baseline[i]);
+  const rooftop = diff(pvProfile.actual[i], pvProfile.baseline[i]);
   const sample = archive?.referenceErrors?.[measure]?.[region]?.[i] ?? [];
   const dayGap = diff(actual, base);
   const label = REGION_LABELS[region] + ' · ' + measures[measure];
@@ -126,9 +131,9 @@ export default function Diagnostics({
       </div>
       <div className="ns-sheet ns-charts">
         <div className="ns-row">
-          <h3>{generation ? 'Available generation and output' : 'Daily profile'} · MW</h3>
+          <h3>{generation ? 'Availability and generation' : 'Daily profile'} · MW</h3>
           <small>
-            {last < 0 ? 'No actuals yet' : `Actuals through ${clock(last)} AEST`}
+            {last < 0 ? 'No actuals available' : `${actualLabel} through ${clock(last)} AEST`}
             {run?.timing && ' · Estimated publication times'}
             {status
               ? ' · ' + status
@@ -147,6 +152,16 @@ export default function Diagnostics({
             </span>
           ))}
         </div>
+        {generation && (
+          <small>
+            * Fleet coverage unverified. Reporting units may differ from AEMO’s forecast and dispatch fleet.
+            {archive && p.missingRegions.length > 0 && p.dispatch.some(v => v != null) &&
+              ` No unit readings for ${p.missingRegions.map(c => REGION_LABELS[c]).join(', ')}. ${REGION_LABELS[region]} actuals unavailable.`}
+          </small>
+        )}
+        {measure === 'rooftopPv' && (
+          <small>Rooftop PV readings usually arrive 30 minutes after the interval ends.</small>
+        )}
         <ShiftChart
           title={label + ' daily profile in MW'}
           traces={traces}
@@ -167,7 +182,7 @@ export default function Diagnostics({
             </select>
           </label>
           <span id="ns-pick" className="ns-muted">
-            Select a half-hour above or a run below
+            Forecast and actuals share the same interval end
           </span>
           <label>
             Forecast run
@@ -190,7 +205,7 @@ export default function Diagnostics({
         </div>
         <div className="ns-split">
           <div>
-            <h3>Forecast revisions for {clock(i)} · MW</h3>
+            <h3>Forecast revisions for {clock(i - 1)}–{clock(i)} AEST · MW</h3>
             {eligible.length ? (
               <ShiftChart
                 title="Run labels from the previous day through the target interval"
@@ -203,7 +218,7 @@ export default function Diagnostics({
                     ? []
                     : [
                         {
-                          name: 'Actual',
+                          name: actualLabel,
                           color: 'var(--ink)',
                           dashed: true,
                           values: rows.map(() => actual),
@@ -240,15 +255,15 @@ export default function Diagnostics({
               </div>
             )}
             <div>
-              {generation ? 'Mapped output' : 'Actual'}
-              <b>{actual == null ? (pending ? 'Pending' : 'Unavailable') : mw(actual)}</b>
+              {actualLabel}
+              <b>{actual == null ? (pending || awaitingPv ? 'Pending' : 'Unavailable') : mw(actual)}</b>
             </div>
             <div>
               {actual == null
                 ? 'Revision vs day ahead'
                 : generation
-                  ? 'Mapped output vs availability'
-                  : 'Actual vs ' + runLabel(run)}
+                  ? 'Actuals* vs availability'
+                  : 'Actuals vs ' + runLabel(run)}
               <b>{mw(actual == null ? revision : gap, true)}</b>
             </div>
           </div>
@@ -264,11 +279,11 @@ export default function Diagnostics({
                   ? 'No comparable revision'
                   : `${measures[measure]} revised by ${mw(revision, true)} since day ahead`}
             </h3>
-            <p>{pending ? 'Actuals are pending.' : 'The matching observation is missing.'}</p>
+            <p>{pending || awaitingPv ? 'Actuals are pending.' : 'The matching observation is missing.'}</p>
           </>
         ) : generation ? (
           <>
-            <h3>Output at mapped plants · {mw(actual)}</h3>
+            <h3>Actuals* · {mw(actual)} across {p.plants.length} reporting units</h3>
             <p>
               {plantChange(p.plants, i)} Dispatch limits and differences in plant coverage can explain a
               gap. Weather attribution requires separate evidence.
@@ -294,7 +309,9 @@ export default function Diagnostics({
       <details>
         <summary>How to read this comparison</summary>
         <p>
-          Times are half-hour endings in AEST. Day ahead uses the previous day’s 17:00 cut-off. Only
+          The daily chart plots each forecast and its actual at the same half-hour ending in AEST.
+          An overlap lets you compare them directly. Gaps indicate missing readings or forecast coverage.
+          Day ahead uses the previous day’s 17:00 cut-off. Only
           forecasts generated by interval start appear in the revision chart. Generation time
           approximates publication. Archive collection can be later.
         </p>
@@ -324,7 +341,8 @@ export default function Diagnostics({
         {generation && (
           <p>
             PASA forecasts represent unconstrained semi-scheduled availability. Five-minute dispatch
-            targets and SCADA readings are sampled at the half-hour end. Output covers units identified
+            targets are matched to the SCADA reading at the start of the next five-minute interval.
+            For example, the 09:30 target pairs with the 09:30 reading in the 09:35 report. Actuals cover units identified
             by current facility tags and may differ from the forecast fleet. Missing readings break the
             trace.
           </p>

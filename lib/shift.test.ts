@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { evolution, grid, half, profile, tradingSlot, type Archive } from './diagnostics';
+import { clock, comparisonSlot, evolution, grid, half, profile, tradingSlot, type Archive } from './diagnostics';
 import { noticeUpdates, outlook, sensitivePeriods, type Point } from './outlook';
 import { buildLiveOnlyDayData } from './liveDay';
 import type { SystemContext } from './systemContext';
@@ -24,6 +24,47 @@ function context(intervals: Point[]) {
 
 afterEach(() => vi.useRealTimers());
 describe('shift decisions', () => {
+  it('uses the same completed interval even when PV arrives after other measures', () => {
+    vi.useFakeTimers().setSystemTime(start + 20 * half + 60_000);
+    const demand = grid.map(i => i <= 19 ? 100 : null);
+    const pv = grid.map(i => i === 17 ? 0 : null);
+    const archive: Archive = { tradingDate: day, updatedAt: '', runs: [], observations: {
+      demand: { VIC1: { actual: demand } }, rooftopPv: { VIC1: { actual: pv } },
+    }};
+    const live = { updatedAt: '', regions: { VIC1: { demand: [], rooftopPv: [
+      { ts: point(18).ts, value: 1565 }, { ts: point(17).ts, value: 100 },
+      { ts: new Date(start + 20 * half - 300000).toISOString(), value: 1900 },
+    ] } } };
+    const { actual } = profile(day, 'VIC1', 'rooftopPv', null, live, archive);
+    expect(actual.slice(17, 20)).toEqual([0, 1565, null]);
+    expect(comparisonSlot(start, demand, actual)).toBe(18);
+    expect(comparisonSlot(start, demand, actual, start + 18 * half)).toBe(17);
+    expect([-1, 17, 18, 47].map(clock)).toEqual(['00:00', '09:00', '09:30', '24:00']);
+  });
+
+  it('pairs 09:30 end samples with the dispatch target and excludes even slightly late runs', () => {
+    vi.useFakeTimers().setSystemTime(start + 20 * half);
+    const target = grid.map(i => i === 18 ? 2118 : null);
+    const unit = grid.map(i => i === 18 ? 2337 : null);
+    const obs = { target, plants: { OLD: target }, unitsAtEnd: { A: unit } };
+    const runs = [0, 1000].map(delay => ({
+      source: 'pd', runAt: point(17).ts, firstSeenAt: point(18).ts,
+      generatedAt: new Date(start + 18 * half + delay).toISOString(),
+      series: { wind: { VIC1: target } },
+    }));
+    const archive = { tradingDate: day, updatedAt: '', runs, observations: { wind: { VIC1: obs } } };
+    const p = profile(day, 'VIC1', 'wind', null, null, archive);
+    expect(p.actual.slice(17, 20)).toEqual([null, 2337, null]);
+    expect(p.dispatch[18]).toBe(2118);
+    expect(evolution(p, 18).eligible).toHaveLength(1);
+    expect(evolution(p, 18).late).toHaveLength(1);
+    const nem = profile(day, 'NEM', 'wind', null, null, archive);
+    expect(nem.actual[18]).toBeNull();
+    expect(nem.missingRegions).toContain('TAS1');
+    const legacy = { ...archive, observations: { wind: { VIC1: { target, plants: obs.plants } } } };
+    expect(profile(day, 'VIC1', 'wind', null, null, legacy).actual[18]).toBeNull();
+  });
+
   it('keeps routine sensitivity periods distinct and separate from reserve warnings', () => {
     const points = grid.map(point);
     const data = context(points);

@@ -158,6 +158,16 @@ test('links reserve inspection and historical revisions, retaining date and regi
   await expect(page.locator('#ns-readout')).toContainText('+207 MW');
   await page.getByRole('combobox', { name: 'Forecast run' }).selectOption({ label: '00:00' });
   await expect(page.locator('#ns-readout')).toContainText('+197 MW');
+  await page.getByLabel('Interval ending').selectOption('18');
+  for (const name of ['Wind', 'Utility solar', 'Rooftop PV', 'Demand']) {
+    await page.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByLabel('Interval ending')).toHaveValue('18');
+    await expect(page.getByText(/Forecast revisions for 09:00–09:30 AEST/)).toBeVisible();
+    const generation = name === 'Wind' || name === 'Utility solar';
+    await expect(page.getByText(/Fleet coverage unverified/)).toHaveCount(generation ? 1 : 0);
+    await expect(page.locator('.ns-key')).toContainText(generation ? 'Actuals*' : 'Actuals');
+    await expect.poll(() => page.evaluate(() => document.body.scrollWidth)).toBe(360);
+  }
   await page.locator('#forecast-tab').click();
   await expect(page.locator('#date-select')).toHaveValue(date);
   await expect(page.getByRole('region', { name: /VIC — Demand forecast chart/ })).toBeVisible();

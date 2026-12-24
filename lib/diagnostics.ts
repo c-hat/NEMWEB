@@ -14,7 +14,19 @@ export type Series = (number | null)[];
 export const half = 1800000;
 export const grid = Array.from({ length: 48 }, (_, i) => i);
 export const clock = (i: number) =>
-  String(Math.floor((i + 1) / 2)).padStart(2, '0') + (i % 2 ? ':00' : ':30');
+  String(Math.floor((i + 1) / 2)).padStart(2, '0') + ((i + 1) % 2 ? ':30' : ':00');
+
+// Keep the same default across measures. Rooftop is normally published one
+// interval later. Don't follow a stale feed back through the trading day.
+export function comparisonSlot(start: number, demand: Series, rooftop: Series, now = Date.now()) {
+  if (now < start) return 34;
+  const end = Math.min(47, Math.max(0, Math.floor((now - start) / half) - 1));
+  if (now >= start + 49 * half) return end;
+  for (let i = end; i >= Math.max(0, end - 2); i--) {
+    if (demand[i] != null && rooftop[i] != null) return i;
+  }
+  return end;
+}
 export function tradingSlot(ts: string) {
   const d = new Date(Date.parse(ts) + 20 * half - 1);
   return {
@@ -39,7 +51,7 @@ interface Run {
 interface Observation {
   actual?: Series;
   target?: Series;
-  plants?: Record<string, Series>;
+  unitsAtEnd?: Record<string, Series>;
 }
 export interface Archive {
   tradingDate: string;
@@ -98,24 +110,27 @@ export function profile(
         null),
   );
   const observations = codes.map((c) => archive?.observations[metric]?.[c]);
-  const plants = observations.flatMap((obs) => Object.entries(obs?.plants ?? {}));
+  // Legacy plants are five minutes early. Never mix those samples into comparisons.
+  const plants = observations.flatMap((obs) => Object.entries(obs?.unitsAtEnd ?? {}));
+  const missingRegions = codes.filter((_, i) => !Object.keys(observations[i]?.unitsAtEnd ?? {}).length);
   const dispatch = grid.map((i) => sum(observations.map((obs) => obs?.target?.[i])));
   const actual = grid.map((i) => {
     const end = start + (i + 1) * half;
     if (end > Date.now()) return null;
     if (metric === 'wind' || metric === 'solar') {
-      if (observations.some((obs) => !obs?.plants)) return null;
+      if (missingRegions.length) return null;
       return sum(plants.map(([, values]) => values[i]));
     }
 
     return (
       tracked?.actual[i] ??
-      (metric === 'demand'
-        ? sum(observations.map(obs => obs?.actual?.[i]))
-        : sum(codes.map((c) => live?.regions[c]?.rooftopPv.find((p) => Date.parse(p.ts) === end)?.value)))
+      sum(observations.map((obs, j) => obs?.actual?.[i] ??
+        (metric === 'rooftopPv'
+          ? live?.regions[codes[j]]?.rooftopPv.find((p) => Date.parse(p.ts) === end)?.value
+          : null)))
     );
   });
-  return { start, cutoff, beforeCutoff, runs, baseline, actual, dispatch, plants };
+  return { start, cutoff, beforeCutoff, runs, baseline, actual, dispatch, plants, missingRegions };
 }
 
 export function evolution(p: ReturnType<typeof profile>, index: number) {

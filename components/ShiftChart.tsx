@@ -125,7 +125,8 @@ export default function ShiftChart({
                   v != null &&
                   (i === cursor ||
                     i === selected ||
-                    (series[i - 1] == null && series[i + 1] == null) ||
+                    series[i - 1] == null ||
+                    series[i + 1] == null ||
                     labels.length < 36) && (
                     <circle
                       key={i}
