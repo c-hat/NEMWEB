@@ -5,6 +5,7 @@ import ForecastErrorChart from '@/components/ForecastErrorChart';
 import ForecastChart from '@/components/ForecastChart';
 import Vulnerability from '@/components/Vulnerability';
 import Diagnostics from '@/components/Diagnostics';
+import HistoricalRecords from '@/components/HistoricalRecords';
 import { type Measure, tradingSlot } from '@/lib/diagnostics';
 import './shift.css';
 import { downloadCsv, regionDataToCsv } from '@/lib/csv';
@@ -13,7 +14,6 @@ import {
   fetchDay,
   fetchIndex,
   fetchLatest,
-  fetchRankings,
   fetchToday,
   formatDisplayDate,
   formatIssued,
@@ -21,7 +21,6 @@ import {
   REGIONS,
   SELECTABLE_REGIONS,
   type DayData,
-  type Rankings,
   type SelectableRegion,
 } from '@/lib/dataClient';
 import { useRecords } from '@/lib/useRecords';
@@ -53,9 +52,34 @@ function sumNemForecast(cf: CurrentForecast): ForecastSeries | undefined {
 
 const tabs = [
   ['forecast', 'Forecast tracker'],
-  ['system', 'System vulnerability'],
   ['diagnostics', 'Forecast diagnostics'],
+  ['system', 'System vulnerability'],
+  ['history', 'Historical records'],
 ] as const;
+
+function RegionSwitcher({ region, onChange }: {
+  region: SelectableRegion;
+  onChange: (region: SelectableRegion) => void;
+}) {
+  return (
+    <div className="control-group">
+      <label>Region</label>
+      <div className="region-switcher" role="group" aria-label="Region">
+        {SELECTABLE_REGIONS.map((r) => (
+          <button
+            key={r}
+            type="button"
+            aria-pressed={r === region}
+            className={r === region ? 'active' : ''}
+            onClick={() => onChange(r)}
+          >
+            {REGION_LABELS[r]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export default function Home() {
   const [activeView, setActiveView] = useState<(typeof tabs)[number][0]>('forecast');
@@ -67,6 +91,7 @@ export default function Home() {
   // writes back to the tracker or alters its rollover behaviour.
   const [trackerDate, setTrackerDate] = useState('');
   const [trackerRegion, setTrackerRegion] = useState<SelectableRegion>('NEM');
+  const [historyRegion, setHistoryRegion] = useState<SelectableRegion>('NEM');
   const [reviewDate, setReviewDate] = useState('');
   const [reviewRegion, setReviewRegion] = useState<SelectableRegion | null>(null);
   const reviewing = activeView === 'diagnostics';
@@ -77,6 +102,7 @@ export default function Home() {
 
   function switchView(view: typeof activeView) {
     if (view === activeView) return;
+    if (view === 'history') setHistoryRegion(region);
     if (view === 'forecast') {
       setReviewDate('');
       setReviewRegion(null);
@@ -88,7 +114,6 @@ export default function Home() {
   const [day, setDay] = useState<DayData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [rankings, setRankings] = useState<Rankings | null>(null);
   // today.json: the in-progress trading day's forecast plume (null until the
   // ingest has produced it). Its trading date marks the "live" day.
   const [initialTodayData, setTodayData] = useState<DayData | null>(null);
@@ -108,19 +133,6 @@ export default function Home() {
       setInspectionDate((current) => current === todayDate ? '' : current);
     }
   }, [todayDate]);
-
-  // Load the precomputed demand forecast-error rankings once (optional feature;
-  // a failure just leaves the "Largest demand errors" menu empty).
-  useEffect(() => {
-    let cancelled = false;
-    fetchRankings().then(
-      (r) => !cancelled && setRankings(r),
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // Load the day index, latest-day pointer, and today.json once on mount.
   // today.json is optional: if present we default to it (live view); otherwise
@@ -223,11 +235,12 @@ export default function Home() {
   // One hook fetches the whole live-data file (all regions, both metrics); it
   // no-ops when inactive. Region switches read from the file with no refetch.
   const isLive = !!todayDate && selectedDate === todayDate && !!todayData;
-  const comparisons = useRecords(activeView === 'forecast' ? selectedDate : '', region, isLive);
   const live = useLiveData(isLive);
   const systemContext = useSystemContext(activeView === 'system');
   const activeLiveDate = liveTradingDate(live.file) ?? initialLiveDate;
   const liveMatchesSelected = isLive && activeLiveDate === selectedDate;
+  const comparisons = useRecords(activeView === 'forecast' ? selectedDate : '', region, isLive,
+    liveMatchesSelected && !live.stale ? live.file ?? undefined : undefined);
   const liveRegion = liveMatchesSelected ? live.file?.regions[region] : undefined;
 
   // The plotted live aggregate may contain partial observations.
@@ -271,9 +284,6 @@ export default function Home() {
     return { issuedAt: cf.issuedAt, ...series };
   }, [live.file, liveMatchesSelected, region]);
 
-  // Top demand-error days for the currently selected region.
-  const rankingList = rankings?.regions[region] ?? [];
-
   function handleDownloadCsv() {
     if (!regionData || !selectedDate) return;
     const csv = regionDataToCsv(regionData);
@@ -289,7 +299,9 @@ export default function Home() {
             ? 'Half-hourly demand & rooftop PV forecasts (POE bands) vs actuals'
             : activeView === 'system'
               ? 'Current NEM outlook · All times AEST'
-              : 'Forecast revisions and actuals · All times AEST'}
+              : activeView === 'history'
+                ? 'Historical demand forecast errors by region · All times AEST'
+                : 'Forecast revisions and actuals · All times AEST'}
         </p>
       </header>
 
@@ -319,7 +331,21 @@ export default function Home() {
         ))}
       </nav>
 
-      {activeView !== 'system' && (
+      {activeView === 'history' && (
+        <section id="history-panel" role="tabpanel" aria-labelledby="history-tab">
+          <div className="controls">
+            <RegionSwitcher region={historyRegion} onChange={setHistoryRegion} />
+          </div>
+          <HistoricalRecords region={historyRegion} onOpen={date => {
+            setTrackerRegion(historyRegion);
+            setTrackerDate(date);
+            switchView('forecast');
+            document.getElementById('forecast-tab')?.focus();
+          }} />
+        </section>
+      )}
+
+      {(activeView === 'forecast' || reviewing) && (
         <section className="controls">
           <div className="control-group">
             <label htmlFor="date-select">Trading date</label>
@@ -363,44 +389,7 @@ export default function Home() {
             </div>
           </div>
 
-          <div className="control-group">
-            <label>Region</label>
-            <div className="region-switcher" role="group" aria-label="Region">
-              {SELECTABLE_REGIONS.map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  className={r === region ? 'active' : ''}
-                  onClick={() => setRegion(r)}
-                >
-                  {REGION_LABELS[r]}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="control-group errors-control">
-            <label htmlFor="errors-select">Largest demand errors</label>
-            <select
-              id="errors-select"
-              className="errors-select"
-              value={rankingList.some((e) => e.date === diagnosticDate) ? diagnosticDate : ''}
-              onChange={(e) => {
-                setInspectionDate('');
-                setSelectedDate(e.target.value);
-              }}
-              disabled={rankingList.length === 0}
-            >
-              <option value="" disabled>
-                {rankingList.length ? `Top ${rankingList.length} — ${REGION_LABELS[region]}` : 'No data'}
-              </option>
-              {rankingList.map((e, i) => (
-                <option key={e.date} value={e.date}>
-                  {`${i + 1}. ${formatDisplayDate(e.date)} · ${Math.round(e.maeMw).toLocaleString('en-AU')} MW avg`}
-                </option>
-              ))}
-            </select>
-          </div>
+          <RegionSwitcher region={region} onChange={setRegion} />
 
           {activeView === 'forecast' && (
             <div className="control-group download-control">

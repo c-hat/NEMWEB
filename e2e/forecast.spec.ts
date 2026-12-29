@@ -89,12 +89,21 @@ test('renders the forecast tracker from the configured data source', async ({ pa
     page.getByRole('region', { name: /NEM demand and rooftop forecast error comparison chart/i }),
   ).toBeVisible();
 
-  const firstRankedDay = page.locator('#errors-select option').nth(1);
-  await expect(firstRankedDay).toHaveText(/^1\. \d{2}\/\d{2}\/\d{4} · [\d,]+ MW avg$/);
+  await expect(page.getByRole('tab')).toHaveText([
+    'Forecast tracker', 'Forecast diagnostics', 'System vulnerability', 'Historical records',
+  ]);
+  await expect(page.locator('#errors-select')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Historical records' }).click();
+  await expect(page.getByRole('heading', { name: /Largest demand errors/ })).toBeVisible();
+  await page.getByRole('button', { name: 'QLD', exact: true }).click();
+  const firstRankedDay = page.locator('#history-panel li button').first();
+  await expect(firstRankedDay).toContainText(/\d{2}\/\d{2}\/\d{4}/);
+  await expect(firstRankedDay).toContainText(/MW/);
   const rankedDate = await firstRankedDay.getAttribute('value');
   expect(rankedDate).not.toBeNull();
-
-  await page.locator('#errors-select').selectOption(rankedDate!);
+  await firstRankedDay.click();
+  await expect(page.getByRole('tab', { name: 'Forecast tracker' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('button', { name: 'QLD', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#date-select')).toHaveValue(rankedDate!);
   await expect(page.locator('.forecast-issued')).toHaveText(
     /^Day-ahead POE forecast issued\d{2}\/\d{2}\/\d{4} · \d{2}:\d{2} AESTPOE50 line · POE10–POE90 band$/,

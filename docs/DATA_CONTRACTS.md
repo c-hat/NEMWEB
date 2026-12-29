@@ -120,7 +120,9 @@ reject stale dates, and retain the last valid same-day plume on fetch failures.
 
 ### `data/demand-error-rankings.json`
 
-Precomputed analysis output for largest demand forecast errors:
+The Historical records tab shows the regional rankings by daily mean
+absolute error. Selecting a ranked day opens that region and date on
+Forecast tracker. The existing payload supplies these rankings.
 
 ```json
 {
@@ -438,7 +440,8 @@ documented as stable public API fields.
   inference of continuing validity.
 - GET /api/diagnostics/YYYY-MM-DD reads R2 diagnostics/YYYY-MM-DD.json.
   A missing object returns 404. Static mode can serve the same file under
-  data/diagnostics/. No dependency on this endpoint for the tracker.
+  data/diagnostics/. The live tracker optionally reads today's runs and
+  half-hour observations. Charts and settled comparisons work without it.
   Each object includes tradingDate, updatedAt, runs, observations and coverage.
   Runs carry source, runAt (report label), generatedAt (AEMO header), firstSeenAt
   (collector receipt), and regional series by metric. All series are MW indexed
@@ -535,7 +538,26 @@ ends at 24:00 AEST. Three consecutive half-hour readings support a one-hour
 ramp, seven support a three-hour ramp. The latest fresh POE50 takes precedence
 for unelapsed intervals. A gap can use day-ahead POE50 but cannot join two
 series into one run. Live PV stays provisional. The live five-minute demand
-feed has a different definition. The dated half-hour actual confirms demand.
+feed has a different definition. Only half-hour observations from the
+diagnostics archive can confirm demand intraday.
+
+#### Live forecast memory
+
+For the open AEST day, keep the strongest qualifying point or ramp per
+rule and longest qualifying span per cutoff. Evaluate each intraday POE50
+run independently, using only intervals still ahead when it was issued.
+Include the day-ahead baseline and snapshots observed between archive
+refreshes. Require all five simultaneous regional values for the NEM.
+Compare revisions and actuals at the original target interval. Missing
+or stale values cannot establish a revision or a miss. A comparable
+qualifying observation takes over the marker. Until then a superseded
+forecast keeps its original position, time, value and run label.
+
+For an ongoing duration, show observed progress and the remaining
+forecast within the retained span. Gaps interrupt progress. A projection
+never becomes a record observation. At rollover discard the forecast
+markers, statuses and tooltip comparisons. Past days use only archived
+actuals for record highlights, regardless of forecast history.
 
 [Benchmark sources](../analysis/benchmarks.py) are effective from the day
 after each event. AEMO Quarterly Energy Dynamics reports are identified by
@@ -603,11 +625,13 @@ that, require a top-five duration, suppressing ties that extend past fifth.
 The threshold histogram `counts` gives prior day counts by run length.
 An asterisk identifies each tracker-only comparison, including every
 duration and milestone. Use one note below the chart for the start date.
-The capped spans above the plot carry no text. Matching symbols sit at
-the temporal midpoint of each span and on the curve. Interpolation is
-for display only. Overlapping markers move vertically with a leader to the
-curve. Hovering or selecting a span, symbol or summary reveals the same
-comparison. Diamonds and their summaries link in both directions.
+Use a diamond for point records and near-records, and a smaller dot for
+other ranked or seasonal extremes. Durations, milestones and ramps use
+capped spans above the plot only. A duration begins at the start of its
+first interval. A ramp begins at its first reading and ends at its last,
+so a one-hour ramp covers exactly one hour. Each span has a centred
+symbol matching its summary. Hover, focus or select a span, point or row
+to inspect the same comparison.
 Keep the latest forecast's original dashed stroke.
 
 #### Archive replay

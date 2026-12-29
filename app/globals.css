@@ -172,32 +172,46 @@ body {
   cursor: not-allowed;
 }
 
-/* "Largest demand errors" menu: pushed to the right of the controls bar. */
-.errors-control {
-  margin-left: auto;
-}
+.download-control { margin-left: auto; }
 
-.errors-select {
-  height: 38px;
-  max-width: 280px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: #fff;
-  font-family: var(--font-mono);
-  font-size: 0.82rem;
+.history-errors { margin-top: 12px; }
+.history-errors h2 { margin: 3px 0 6px; font-size: 1rem; font-weight: 600; }
+.history-errors h2 span, .history-errors p, .history-rank, .history-coverage { color: var(--muted); }
+.history-errors p { font-size: .81rem; line-height: 1.5; margin: 0 0 14px; }
+.history-errors ol { margin: 0; padding: 0; list-style: none; }
+.history-errors li { border-top: 1px solid var(--border); }
+.history-errors button {
+  width: 100%;
+  min-height: 46px;
+  display: grid;
+  grid-template-columns: 2ch 11ch minmax(0, 1fr) 9ch 15ch auto;
+  align-items: center;
+  gap: 16px;
+  padding: 8px;
+  font: .82rem var(--font-mono);
+  text-align: right;
   color: var(--text);
+  border: 0;
+  background: transparent;
   cursor: pointer;
 }
-
-.errors-select:focus {
-  outline: none;
-  border-color: var(--ink);
-}
-
-.errors-select:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+.history-errors button:hover, .history-errors button:focus-visible { background: var(--bg); }
+.history-errors time { text-align: left; }
+.history-errors button:hover time, .history-errors button:focus-visible time { text-decoration: underline; }
+.history-rank, .history-coverage { font-size: .74rem; }
+.history-bar { height: 6px; background: var(--bg); }
+.history-bar span { display: block; height: 100%; background: #b96540; }
+@media (max-width: 660px) {
+  .workspace-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workspace-tabs button { padding-inline: 2px; }
+  .history-errors button {
+    grid-template-columns: 2ch 10ch minmax(0, 1fr) auto auto;
+    gap: 3px 9px;
+    padding-inline: 0;
+    font-size: .75rem;
+  }
+  .history-coverage { grid-area: 2 / 2 / 3 / 5; text-align: left; font-size: .68rem; }
+  .controls .region-switcher button { padding-inline: 8px; }
 }
 
 /* CSV download button: flat, matches the region/control aesthetic. */
@@ -787,9 +801,12 @@ body {
 }
 
 .chart-body { position: relative; }
-.record-marker, .record-period-marker { cursor: pointer; }
-.record-marker:focus-visible, .record-period-marker:focus-visible { outline: none; }
-.record-marker:focus-visible > circle, .record-period-marker:focus-visible > circle { stroke: currentColor; stroke-width: 2; }
+.record-marker { cursor: pointer; }
+.record-outline { stroke: currentColor; stroke-width: 1.6; fill: var(--card); }
+.record-row[data-state] .record-amount { color: var(--muted); }
+.record-row[data-state][aria-pressed="true"] .record-amount { color: var(--text); }
+.record-marker:focus-visible, .record-cap:focus-visible { outline: none; }
+.record-marker:focus-visible > circle:first-child, .record-cap:focus-visible > rect { stroke: currentColor; stroke-width: 2; }
 .record-pinned {
   position: absolute;
   right: 8px;

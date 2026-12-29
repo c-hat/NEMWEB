@@ -132,18 +132,20 @@ describe('tracker comparisons', () => {
     m.poe50[0] = 9900;
     const latest = { intervals: [ts], poe50: [9650], issuedAt: null };
     const before = (stale = false) => buildHighlights(c, m, t - 300000, true, stale, latest);
-    expect(before().events).toEqual([]);
+    expect(before().events[0]).toMatchObject({
+      summary: 'Revised down', memory: { run: 'Day ahead', result: '9,650 MW', difference: '−250 MW' },
+    });
     expect(before().original[0].summary).toBe('100 MW below record');
     expect(before(true).events[0].channel).toBe('poe50');
     latest.poe50[0] = 10500;
     expect(before().events[0].channel).toBe('forecastLine');
     const ended = () => buildHighlights(c, m, t, true, false, latest, [{ ts, value: 10500 }]);
-    expect(ended().events).toEqual([]);
+    expect(ended().events[0].summary).toBe('Awaiting actuals');
     expect(ended().awaiting).toEqual([0]);
     c.metric = 'rooftopPv';
     expect(ended().events[0].channel).toBe('live');
     m.actual[0] = 9500;
-    expect(buildHighlights(c, m, t, false, false).events).toEqual([]);
+    expect(buildHighlights(c, m, t, false, false)).toEqual({ events: [], original: [], awaiting: [] });
     m.actual[0] = 10500;
     expect(buildHighlights(c, m, t, false, false).events[0].channel).toBe('actual');
     c.reference.excluded.push(0);

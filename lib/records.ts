@@ -1,6 +1,7 @@
 import type { CurrentForecastProp } from './chartData';
 import type { Metric } from './data';
 import type { LivePoint } from './live';
+import type { Timeline } from './recordTimeline';
 
 type Reading = number | null;
 type Benchmark = { date: string; value: number; source?: string; archiveSince?: string };
@@ -31,6 +32,7 @@ type Regions<T> = Record<string, { demand: T; rooftopPv: T }>;
 export type RecordDay = { tradingDate: string; regions: Regions<Reference> };
 export type RecordHistory = { through: string; regions: Regions<Current> };
 export interface Comparison {
+  timeline?: Timeline;
   date: string;
   reference: Reference;
   current?: Current;
@@ -39,6 +41,16 @@ export interface Comparison {
 }
 type Channel = 'poe50' | 'forecastLine' | 'live' | 'actual';
 export interface RecordEvent {
+  rule: string;
+  strength: number;
+  earlier?: { amount: string; run: string };
+  memory?: {
+    state: 'revised' | 'awaiting' | 'missed' | 'pending' | 'tracking';
+    run: string;
+    result?: string;
+    difference?: string;
+    progress?: { start: number; end: number; actual: boolean }[];
+  };
   channel: Channel;
   start: number;
   end: number;
@@ -64,12 +76,14 @@ export interface Highlights {
   awaiting: number[];
 }
 
-const mw = (v: number) =>
-  v.toLocaleString('en-AU', { maximumFractionDigits: Math.abs(v) < 1 ? 3 : 0 }) + ' MW';
+const whole = new Intl.NumberFormat('en-AU', { maximumFractionDigits: 0 });
+const fractional = new Intl.NumberFormat('en-AU', { maximumFractionDigits: 3 });
+const mw = (v: number) => (Math.abs(v) < 1 ? fractional : whole).format(v) + ' MW';
 const duration = (n: number) => n % 2 ? (n === 1 ? '30 min' : Math.floor(n / 2) + ' h 30 min') : n / 2 + ' h';
-export const dateLabel = (d: string) => new Date(d).toLocaleDateString('en-AU', {
+const dateFormat = new Intl.DateTimeFormat('en-AU', {
   day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
 });
+export const dateLabel = (d: string) => dateFormat.format(new Date(d));
 export const channelName: Record<Channel, string> = {
   actual: 'Actual', live: 'Provisional', forecastLine: 'Latest forecast', poe50: 'Day ahead',
 };
@@ -189,6 +203,7 @@ export function compareSeries(c: Comparison, values: Reading[], channel: Channel
       amount: mw(rule.record.value),
     } : undefined;
     results.push({
+      rule: key, strength: low ? -value : value,
       channel, start, end, pivot, value: values[pivot]!, major, title, detail, amount, summary, benchmark, history,
       ramp: steps ? direction : undefined,
       trackerOnly: !old?.source, source: old?.source, archiveSince: old?.archiveSince, widerRecord,
@@ -225,6 +240,7 @@ export function compareSeries(c: Comparison, values: Reading[], channel: Channel
       const summary = start === spans[0][0] && (rare || unusual)
         ? rare ? 'Rare crossing' : `${placement} in 12 months` : undefined;
       results.push({
+        rule: t.key, strength: count,
         channel, start, end, pivot: end, value: values[end]!, title, detail, summary,
         major: false, trackerOnly: true, amount: duration(count) + ' ' + label,
         period: { key: t.key, statistical: t.stat, threshold: label, length: duration(count), previous },
@@ -236,6 +252,125 @@ export function compareSeries(c: Comparison, values: Reading[], channel: Channel
 
 }
 
+type Earlier = { event: RecordEvent; run: string };
+
+// Replay runs separately. A later revision must never complete a ramp or
+// extend a run in an earlier forecast. Prefer the newer run on equal scores.
+function strongestForecasts(c: Comparison, baseline: Reading[], now: number) {
+  const strongest = new Map<string, Earlier>();
+  function consider(values: Reading[], run: string, channel: Channel) {
+    for (const e of compareSeries(c, values, channel)) {
+      if (!(e.major || (e.period && e.summary))) continue;
+      const prior = strongest.get(e.rule);
+      if (!prior || e.strength >= prior.event.strength)
+        strongest.set(e.rule, { event: e, run });
+    }
+  }
+  consider(baseline, 'Day ahead', 'poe50');
+  for (const { issued, available, values } of c.timeline?.runs ?? []) {
+    if (available > now) continue;
+    const clock = new Date(issued + 36_000_000).toISOString().slice(11, 16);
+    consider(values, clock + ' run', 'forecastLine');
+  }
+  return strongest;
+}
+
+function retainedPoint({ event: e, run }: Earlier, finished: boolean, values: Reading[]): RecordEvent {
+  // Compare the same target and, for a ramp, the same start and end.
+  const start = e.ramp ? e.start : e.pivot;
+  const complete = !values.slice(start, e.pivot + 1).includes(null);
+  const previous = e.rule === 'low' || e.ramp === 'fall' ? -e.strength : e.strength;
+  const result = complete ? values[e.pivot]! - (e.ramp ? values[start]! : 0) : null;
+  const delta = result == null ? null : result - previous;
+  const state = finished ? (complete ? 'missed' : 'awaiting') : (complete ? 'revised' : 'pending');
+  const summary = state === 'missed' ? 'Forecast missed' : state === 'awaiting' ? 'Awaiting actuals'
+    : state === 'pending' ? 'Awaiting update' : delta! < 0 ? 'Revised down' : 'Revised up';
+  return {
+    ...e, start, end: e.pivot, summary,
+    memory: {
+      state, run, result: result == null ? undefined : mw(result),
+      difference: delta == null ? undefined : (delta < 0 ? '−' : '+') + mw(Math.abs(delta)),
+    },
+  };
+}
+
+function retainedPeriod({ event: e, run }: Earlier, threshold: Threshold,
+                        actual: Reading[], future: Reading[], elapsed: number): RecordEvent {
+  // Progress belongs to the original window. Keep the observed and projected
+  // parts visually distinct and never rank their combination as an actual.
+  const progress: NonNullable<RecordEvent['memory']>['progress'] = [];
+  let missing = false, longest = 0, count = 0;
+  for (let i = e.start; i <= e.end; i++) {
+    const past = i < elapsed;
+    const v = past ? actual[i] : future[i];
+    if (v == null) missing = true;
+    if (v == null || !(threshold.below ? v < threshold.mw : v > threshold.mw)) {
+      count = 0;
+      continue;
+    }
+    longest = Math.max(longest, ++count);
+    const last = progress.at(-1);
+    if (last && last.end === i - 1 && last.actual === past) last.end = i;
+    else progress.push({ start: i, end: i, actual: past });
+  }
+  const complete = e.end < elapsed;
+  const state = complete ? (missing ? 'awaiting' : 'missed') : missing ? 'pending'
+    : longest < e.strength ? 'revised' : 'tracking';
+  const summary = state === 'awaiting' ? 'Awaiting actuals' : state === 'missed' ? 'Forecast missed'
+    : state === 'pending' ? 'Awaiting update' : state === 'tracking' ? 'In progress'
+    : longest ? 'Shorter duration' : 'Revised away';
+  return { ...e, summary, memory: { state, run, progress,
+    result: missing ? undefined : longest ? duration(longest) : 'No crossing' } };
+}
+
+function liveEvents(c: Comparison, metric: Metric, now: number, elapsed: number,
+                    actual: Reading[], future: Reading[], fallback: Reading[]) {
+  const earlier = strongestForecasts(c, metric.poe50, now);
+  const measured = compareSeries(c, actual, c.metric === 'demand' ? 'actual' : 'live');
+  const forecast = compareSeries(c, future, 'forecastLine');
+  const backup = compareSeries(c, fallback, 'poe50');
+  const active = [...measured, ...forecast, ...backup];
+  const events: RecordEvent[] = [];
+  const keys = new Set([...earlier.keys(), ...active.filter(e => e.summary).map(e => e.rule)]);
+  for (const key of keys) {
+    const prior = earlier.get(key);
+    const observed = measured.find(e => e.rule === key && e.summary);
+    const latest = forecast.find(e => e.rule === key && e.summary);
+    const dayAhead = backup.find(e => e.rule === key && e.summary);
+    const current = latest?.major && !observed?.major ? latest : observed ?? latest ?? dayAhead;
+    if (!prior) {
+      if (current) events.push(current);
+      continue;
+    }
+    const e = prior.event;
+    const finished = e.pivot < elapsed;
+    const previous = { amount: e.period?.length ?? e.amount, run: prior.run };
+    if (e.period) {
+      const settled = finished && !actual.slice(e.start, e.end + 1).includes(null);
+      if (observed && (settled || observed.strength >= e.strength)) {
+        events.push({ ...observed, earlier: previous });
+      } else if (latest && latest.strength >= e.strength) {
+        events.push(latest);
+      } else if (!latest && dayAhead && e.channel === 'poe50' && dayAhead.strength >= e.strength) {
+        events.push(dayAhead);
+      } else {
+        const threshold = c.reference.thresholds.find(t => t.key === key)!;
+        events.push(retainedPeriod(prior, threshold, actual, future, elapsed));
+      }
+    } else if (observed?.major) {
+      events.push({ ...observed, earlier: previous });
+    } else if (latest?.major) {
+      events.push(latest.strength < e.strength ? { ...latest, earlier: previous } : latest);
+    } else if (dayAhead?.major && e.channel === 'poe50') {
+      events.push(dayAhead);
+    } else {
+      events.push(retainedPoint(prior, finished, finished ? actual : future));
+    }
+  }
+  // Ordinary crossings are still available on inspection.
+  return events.concat(active.filter(e => !e.summary && !keys.has(e.rule)));
+}
+
 export function buildHighlights(
   c: Comparison, metric: Metric, now: number, live: boolean, stale: boolean,
   latest?: CurrentForecastProp, pv?: LivePoint[],
@@ -244,26 +379,33 @@ export function buildHighlights(
   const midnight = Date.parse(c.date + 'T00:00:00+10:00');
   if (times.length !== 48 || times.some((t, i) => t !== midnight + (i + 1) * 1_800_000))
     return { events: [], original: [], awaiting: [] };
+  if (!live || now >= midnight + 86_400_000) {
+    const actual = times.map((_, i) => c.reference.excluded.includes(i) ? null : metric.actual[i] ?? null);
+    return { events: compareSeries(c, actual, 'actual'), original: [], awaiting: [] };
+  }
   const observed = new Map(pv?.map(p => [Date.parse(p.ts), p.value]));
+  // The archive and live file are published independently. An older live
+  // file must not look like a downward revision of a newer archived run.
+  const issued = latest?.issuedAt ? Date.parse(latest.issuedAt) : NaN;
+  const behind = c.timeline?.runs.some(run => run.available <= now && run.issued > issued);
   const updated = new Map(latest?.intervals.map((t, i) => [Date.parse(t), latest.poe50[i]]));
   const actual = times.map((t, i) => {
-    if (c.reference.excluded.includes(i)) return null;
-    if (!live) return metric.actual[i] ?? null;
-    return c.metric === 'rooftopPv' && t <= now ? observed.get(t) ?? null : null;
+    if (t > now || c.reference.excluded.includes(i)) return null;
+    return c.timeline?.actual[i] ?? (c.metric === 'rooftopPv' ? observed.get(t) ?? null : null);
   });
-  const future = times.map(t => live && !stale && t > now ? updated.get(t) ?? null : null);
-  const fallback = times.map((t, i) => live && t > now && future[i] == null ? metric.poe50[i] ?? null : null);
-  const events = compareSeries(c, actual, live ? 'live' : 'actual');
-  if (live) events.push(...compareSeries(c, future, 'forecastLine'), ...compareSeries(c, fallback, 'poe50'));
+  const future = times.map(t => !stale && !behind && t > now ? updated.get(t) ?? null : null);
+  const fallback = times.map((t, i) => t > now && future[i] == null ? metric.poe50[i] ?? null : null);
   return {
-    events,
+    events: liveEvents(c, metric, now, times.filter(t => t <= now).length, actual, future, fallback),
     original: compareSeries(c, metric.poe50, 'poe50').filter(e => e.major),
-    awaiting: times.flatMap((t,i) => live && t <= now && actual[i] == null ? [i] : []),
+    awaiting: times.flatMap((t,i) => t <= now && actual[i] == null ? [i] : []),
   };
 }
 
 export function atMinute(events: RecordEvent[], t: number) {
   const slot = Math.ceil(t / 30) - 1;
-  return events.filter(e => slot >= e.start && slot <= e.end)
+  // A withdrawn forecast is inspected on its hollow marker, span or row.
+  // Hovering the current curve should still show the values under the cursor.
+  return events.filter(e => !e.memory && slot >= e.start && slot <= e.end)
     .sort((a,b) => Number(b.major) - Number(a.major) || Number(!!b.summary) - Number(!!a.summary));
 }

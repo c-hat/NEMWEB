@@ -5,7 +5,8 @@ const time = (i: number) => minuteLabel((i + 1) * 30);
 const range = (e: RecordEvent) => e.period ? time(e.start - 1) + '–' + time(e.end)
   : e.ramp ? time(e.start) + '–' + time(e.end) : time(e.pivot);
 const title = (e: RecordEvent) => e.title + (e.trackerOnly ? '*' : '');
-const channel = (e: RecordEvent) => e.channel === 'poe50' ? 'Day ahead fallback' : channelName[e.channel];
+const channel = (e: RecordEvent) => e.memory ? 'Earlier forecast'
+  : e.channel === 'poe50' ? 'Day ahead fallback' : channelName[e.channel];
 
 function Pair({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
   return <div className={'tt-row' + (accent ? ' record-gap' : '')}>
@@ -23,9 +24,22 @@ export function RecordDetails({ highlights, point, focused, current, original }:
   const e = current ?? original;
   if (!e) return null;
   const previous = e.benchmark;
+  if (e.memory) {
+    const { run, state, result, difference } = e.memory;
+    const observed = state === 'missed';
+    return <div className="record-details">
+      <div className="record-heading"><strong>{title(e)}</strong><time>{range(e)}</time></div>
+      {e.period && <small>{e.period.threshold}</small>}
+      <Pair label={run} value={e.period?.length ?? e.amount} />
+      {result && <Pair label={observed ? 'Actual' : e.period ? 'Projected in span' : 'Latest forecast'} value={result} />}
+      {difference && <Pair label={observed ? 'Difference' : 'Revision'} value={difference} accent />}
+      {previous && <Pair label="Record" value={previous.amount} />}
+      <small>{e.summary}</small>
+    </div>;
+  }
   const awaiting = highlights.awaiting.includes(Math.ceil(point.t / 30) - 1);
   const reading = point.actual ?? point.live ?? point.forecastLine ?? point.poe50;
-  const showReading = !focused?.period && (!current || e.period || e.ramp || point.t !== (e.pivot + 1) * 30);
+  const showReading = !focused?.period && !focused?.ramp && (!current || e.period || e.ramp || point.t !== (e.pivot + 1) * 30);
   return (
     <div className="record-details">
       <div className="record-heading"><strong>{title(e)}</strong><time>{range(e)}</time></div>
@@ -47,7 +61,8 @@ export function RecordDetails({ highlights, point, focused, current, original }:
           {e.widerRecord && <Pair label={e.widerRecord.label} value={e.widerRecord.amount} />}
         </> : e.detail.map(line => <small key={line}>{line}</small>)}
       </>}
-      {original && current && current.channel !== 'poe50' &&
+      {e.earlier && <Pair label={e.earlier.run} value={e.earlier.amount} />}
+      {!e.earlier && original && current && current.channel !== 'poe50' &&
         <Pair label="Day ahead" value={original.amount} />}
       {showReading && reading != null && (
         <Pair label={point.time + (point.actual != null ? ' actual' : point.live != null ? ' live' : ' forecast')}
@@ -64,22 +79,33 @@ const styles = [
   { color: '#88612e', shape: 'triangle' }, { color: '#506b54', shape: 'cross' },
 ];
 const styleFor = (index: number) => styles[index % styles.length];
-const primary = (e: RecordEvent) => e.major && !e.ramp;
-export function recordColor(e: RecordEvent, periods: RecordEvent[]) {
-  if (primary(e)) return '#006960';
-  const index = periods.indexOf(e);
+const isSpan = (e: RecordEvent) => !!(e.period || e.ramp);
+export const isPoint = (e: RecordEvent) => !!e.summary && !isSpan(e);
+// Ramps run between two readings. A duration includes the full first interval.
+export const spanStart = (e: RecordEvent) => (e.start + (e.ramp ? 1 : 0)) * 30;
+export const spanEnd = (e: RecordEvent) => (e.end + 1) * 30;
+export function recordColor(e: RecordEvent, spans: RecordEvent[]) {
+  if (e.memory && !isSpan(e) && e.memory.state !== 'awaiting') return '#6f6a60';
+  if (isPoint(e)) return e.major ? '#006960' : '#43736e';
+  const index = spans.indexOf(e);
   return index >= 0 ? styleFor(index).color : '#52676a';
 }
 export const recordKey = (e: RecordEvent) =>
-  [e.channel, e.period?.key ?? e.title, e.start, e.end, e.pivot].join('/');
+  [e.channel, e.rule, e.start, e.end, e.pivot].join('/');
 export const spanHeight = 21;
 
-export function visiblePeriods(events: RecordEvent[]) {
-  return events.filter(e => e.period && e.summary).sort((a, b) =>
-    a.start - b.start || b.end - a.end || Number(b.period?.statistical) - Number(a.period?.statistical));
+export function visibleSpans(events: RecordEvent[]) {
+  return events.filter(e => isSpan(e) && e.summary).sort((a, b) =>
+    spanStart(a) - spanStart(b) || b.end - a.end || Number(!!b.period?.statistical) - Number(!!a.period?.statistical));
 }
 
-function SymbolMark({ index }: { index: number }) {
+function SpanSymbol({ index, event }: { index: number; event: RecordEvent }) {
+  if (event.ramp) return (
+    <g stroke="currentColor" strokeWidth={2} fill="none">
+      <path d={event.ramp === 'rise' ? 'M-5 4L5 -4' : 'M-5 -4L5 4'} stroke="var(--card)" strokeWidth={5} />
+      <path d={event.ramp === 'rise' ? 'M-5 4L5 -4' : 'M-5 -4L5 4'} />
+    </g>
+  );
   switch (styleFor(index).shape) {
     case 'circle': return <circle r={4} />;
     case 'square': return <rect x={-4} y={-4} width={8} height={8} />;
@@ -89,22 +115,23 @@ function SymbolMark({ index }: { index: number }) {
 }
 
 interface LinkProps {
-  periods: RecordEvent[];
+  spans: RecordEvent[];
   active?: RecordEvent;
-  onHover: (key: string | null) => void;
+  onHover: (key: string) => void;
+  onLeave: (key: string) => void;
   onSelect: (key: string | null) => void;
 }
 
 // Use the same interaction for every representation of an event. A shared
 // time alone is ambiguous when two durations straddle the same peak.
-function link(e: RecordEvent, { onHover, onSelect }: LinkProps) {
+function link(e: RecordEvent, { onHover, onLeave, onSelect }: LinkProps) {
   const key = recordKey(e);
   return {
     'data-record-key': key,
     onPointerEnter: (ev: React.PointerEvent) => {
       if (ev.pointerType !== 'touch') onHover(key);
     },
-    onPointerLeave: () => onHover(null),
+    onPointerLeave: () => onLeave(key),
     onFocus: () => onHover(key),
     onBlur: (ev: React.FocusEvent) => {
       // Keep the mobile detail panel in place while a tap moves focus
@@ -131,40 +158,33 @@ interface SummaryProps extends LinkProps {
 }
 
 export function RecordSummaries(props: SummaryProps) {
-  const { highlights, periods, active, since } = props;
-  const lines = highlights.events.filter(e => e.summary && !e.period)
-    .sort((a, b) => Number(primary(b)) - Number(primary(a)) ||
-      Number(b.major) - Number(a.major) || a.pivot - b.pivot).concat(periods);
+  const { highlights, spans, active, since } = props;
+  const lines = highlights.events.filter(isPoint)
+    .sort((a, b) => Number(b.major) - Number(a.major) || a.pivot - b.pivot).concat(spans);
   const note = lines.some(e => e.trackerOnly || e.history?.some(s => s.includes('*')));
   const hoverNote = [...highlights.events, ...highlights.original].some(e => e.trackerOnly);
   if (!lines.length && !hoverNote) return null;
   return (
     <div className="record-summaries">
       {lines.map(e => {
-        const index = periods.indexOf(e);
+        const index = spans.indexOf(e);
         const key = recordKey(e);
-        const style = { color: recordColor(e, periods) };
-        const contents = <>
-          <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true" fill="currentColor">
-            {e.period ? <g transform="scale(.85)"><SymbolMark index={index} /></g>
-              : primary(e) ? <path d="M0 -6L6 0L0 6L-6 0Z" />
-              : e.major ? <path d="M0 -4L4 0L0 4L-4 0Z" />
-              : e.ramp ? <path d={e.ramp === 'rise' ? 'M-5 4L5 -4' : 'M-5 -4L5 4'} stroke="currentColor" strokeWidth={2} />
-              : <circle r={3} />}
-          </svg>
-          <strong>{title(e)}</strong>
-          <span className="record-amount">{e.amount}
-            {e.summary !== 'Rare crossing' && <small>{e.summary}</small>}
-          </span>
-          <time>{e.channel !== 'actual' && channel(e) + ' · '}{range(e)}</time>
-        </>;
-        return e.period || e.major ? (
-          <button type="button" key={key} className="record-row" {...link(e, props)}
-            style={style}
-            aria-pressed={active === e}>
-            {contents}
+        const style = { color: recordColor(e, spans) };
+        return (
+          <button type="button" key={key} className="record-row" {...link(e, props)} data-state={e.memory?.state}
+            style={style} aria-pressed={active === e}>
+            <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true" fill="currentColor"
+              className={e.memory ? 'record-outline' : undefined}>
+              {isSpan(e) ? <g transform="scale(.85)"><SpanSymbol index={index} event={e} /></g>
+                : e.major ? <path d="M0 -6L6 0L0 6L-6 0Z" /> : <circle r={3.5} />}
+            </svg>
+            <strong>{title(e)}</strong>
+            <span className="record-amount">{e.amount}
+              {e.summary !== 'Rare crossing' && <small>{e.summary}</small>}
+            </span>
+            <time>{e.channel !== 'actual' && channel(e) + ' · '}{range(e)}</time>
           </button>
-        ) : <div className="record-row" style={style} key={key}>{contents}</div>;
+        );
       })}
       {(note || hoverNote) && <small className={'record-note' + (note ? '' : ' on-inspection')}>
         * Based on tracker data{since && ' since ' + dateLabel(since)}.
@@ -179,83 +199,55 @@ interface OverlayProps extends LinkProps {
   yAxisMap?: Axes;
   events: RecordEvent[];
   offset?: { top: number; height: number };
-  points: ChartPoint[];
-}
-
-// Geometry only. Reading times mark interval ends, so a 90-minute run
-// has its centre between samples. Never use that visual position for ranking.
-function periodCentre(e: RecordEvent, points: ChartPoint[]) {
-  const minute = (e.start + e.end + 1) * 15;
-  const before = Math.floor(minute / 30) * 30;
-  const after = Math.ceil(minute / 30) * 30;
-  const a = points.find(p => p.t === before)?.[e.channel];
-  const b = points.find(p => p.t === after)?.[e.channel];
-  const value = a != null && b != null ? (a + b) / 2 : b ?? a ?? e.value;
-  return { minute, value };
 }
 
 export function RecordOverlay(props: OverlayProps) {
-  const { xAxisMap, yAxisMap, offset, events, points, periods, active } = props;
+  const { xAxisMap, yAxisMap, offset, events, spans, active } = props;
   const x = xAxisMap?.[0]?.scale, y = yAxisMap?.[0]?.scale;
   if (!x || !y) return null;
-  const major = events.filter(e => e.major).sort((a, b) => Number(primary(b)) - Number(primary(a)));
-  // A peak and a ramp may terminate at the same point. Keep one diamond
-  // there and reveal the comparison for the row being inspected.
-  const markers = major.filter((e, i) => !major.slice(0, i).some(other =>
-    other.channel === e.channel && other.pivot === e.pivot));
-  const occupied = markers.map(e => ({ x: x((e.pivot + 1) * 30), y: y(e.value) }));
-  const centres = periods.map(e => {
-    const { minute, value } = periodCentre(e, points);
-    const cx = x(minute), cy = y(value);
-    // Preserve the exact horizontal centre even if two periods and a
-    // diamond coincide. Leave enough space for independent hit targets.
-    const step = cy < (offset?.top ?? 0) + 48 ? 22 : -22;
-    let top = cy;
-    while (occupied.some(p => Math.hypot(p.x - cx, p.y - top) < 21)) top += step;
-    occupied.push({ x: cx, y: top });
-    return { cx, cy, top };
-  });
+  const markers = events.filter(isPoint);
   return (
     <g className="record-overlay">
-      {periods.map((e, index) => {
-        const left = x(e.start * 30), right = x((e.end + 1) * 30);
+      {spans.map((e, index) => {
+        const left = x(spanStart(e)), right = x(spanEnd(e));
         const rowY = 12 + index * spanHeight;
-        const color = recordColor(e, periods);
+        const color = recordColor(e, spans);
         const selected = e === active;
-        const { cx, cy, top } = centres[index];
+        const cx = (left + right) / 2;
         return (
-          <g key={recordKey(e)} className="record-span" color={color} fill={color}
+          <g key={recordKey(e)} className="record-span" color={color} fill={color} data-state={e.memory?.state}
             opacity={selected ? 1 : active ? 0.35 : 0.8}>
             {selected && offset && <rect x={left} y={offset.top} width={right - left} height={offset.height}
               opacity={0.08} pointerEvents="none" />}
-            <g className="record-cap" transform={`translate(0,${rowY})`} {...link(e, props)} aria-hidden="true">
+            <g className="record-cap" transform={`translate(0,${rowY})`} {...link(e, props)}
+              role="button" tabIndex={0} aria-pressed={selected}
+              aria-label={[title(e), channel(e), range(e), e.amount, e.summary].join('. ')}>
               <rect x={left - 8} y={-10} width={right - left + 16} height={20} fill="transparent" />
               <path d={`M${left} 0H${right}M${left} -5v10M${right} -5v10`}
-                fill="none" stroke={color} strokeWidth={selected ? 2 : 1.4} />
-              <g transform={`translate(${cx},0) scale(${selected ? 1 : 0.8})`}><SymbolMark index={index} /></g>
-            </g>
-            {top !== cy && <line x1={cx} x2={cx} y1={top} y2={cy}
-              stroke={color} opacity={selected ? 1 : 0.55} pointerEvents="none" />}
-            <g className="record-period-marker" transform={`translate(${cx},${top})`}
-              {...link(e, props)} role="button" tabIndex={0} aria-pressed={selected}
-              aria-label={[title(e), range(e), e.amount].join('. ')}>
-              <circle r={10} fill="transparent" />
-              <g transform={selected ? 'scale(1.2)' : 'scale(.8)'}><SymbolMark index={index} /></g>
+                fill="none" stroke={color} opacity={e.memory && !selected ? 0.5 : 1} strokeWidth={selected ? 2 : 1.4} />
+              {e.memory?.progress?.map(segment => <line key={segment.start}
+                x1={x(segment.start * 30)} x2={x((segment.end + 1) * 30)}
+                stroke={color} strokeWidth={segment.actual ? 3 : 2} opacity={segment.actual ? 1 : 0.7} />)}
+              <g className={e.memory ? 'record-outline' : undefined}
+                transform={`translate(${cx},0) scale(${selected ? 1 : 0.8})`}><SpanSymbol index={index} event={e} /></g>
             </g>
           </g>
         );
       })}
       {markers.map(e => {
         const t = (e.pivot + 1) * 30;
-        const selected = active?.major && active.channel === e.channel && active.pivot === e.pivot;
+        const selected = active === e;
         return (
-          <g key={recordKey(e)} className="record-marker" color={recordColor(e, periods)}
+          <g key={recordKey(e)} className="record-marker" color={recordColor(e, spans)} data-state={e.memory?.state}
             transform={`translate(${x(t)},${y(e.value)})`} {...link(e, props)}
             tabIndex={0} role="button" aria-pressed={!!selected}
-            aria-label={[title(e), channel(e), range(e), e.amount, e.summary, ...(e.history ?? []), ...e.detail].join('. ')}>
-            <circle r={10} fill="currentColor" fillOpacity={selected ? 0.18 : primary(e) ? 0.1 : 0} />
-            <path d="M0 -6L6 0L0 6L-6 0Z" fill="currentColor" stroke="#fcfbf8" strokeWidth={1.5}
-              transform={primary(e) ? (selected ? 'scale(1.45)' : 'scale(1.25)') : (selected ? 'scale(1.1)' : 'scale(.85)')} />
+            aria-label={[...new Set([title(e), channel(e), range(e), e.amount, e.summary, ...(e.history ?? []), ...e.detail])].join('. ')}>
+            <circle r={10} fill="currentColor" fillOpacity={selected ? 0.18 : e.major ? 0.1 : 0} />
+            {e.major ? (
+              <path d="M0 -6L6 0L0 6L-6 0Z" fill="currentColor" stroke="#fcfbf8" strokeWidth={1.5}
+                className={e.memory ? 'record-outline' : undefined}
+                transform={selected ? 'scale(1.45)' : 'scale(1.25)'} />
+            ) : <circle r={selected ? 5.5 : 4.5} fill="currentColor" stroke="#fcfbf8" strokeWidth={1.5} />}
           </g>
         );
       })}

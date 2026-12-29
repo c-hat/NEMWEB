@@ -1,7 +1,7 @@
 'use client';
 
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   CartesianGrid,
@@ -23,7 +23,7 @@ import {
   type CurrentForecastProp,
 } from '@/lib/chartData';
 import { atMinute, buildHighlights, type Comparison, type Highlights, type RecordEvent } from '@/lib/records';
-import { RecordDetails, RecordOverlay, RecordSummaries, recordColor, recordKey, spanHeight, visiblePeriods } from './RecordHighlights';
+import { RecordDetails, RecordOverlay, RecordSummaries, isPoint, recordColor, recordKey, spanHeight, spanStart, visibleSpans } from './RecordHighlights';
 import type { Metric } from '@/lib/data';
 import type { LivePoint } from '@/lib/live';
 
@@ -93,7 +93,7 @@ interface TooltipPayloadItem {
 
 interface ChartTooltipProps {
   highlights?: Highlights;
-  periods: RecordEvent[];
+  spans: RecordEvent[];
   focused?: RecordEvent;
   panel?: HTMLDivElement | null;
   width?: number;
@@ -103,7 +103,7 @@ interface ChartTooltipProps {
 }
 
 /** Tooltip: time, POE50, Actual (live or settled), Δ vs forecast, and current forecast. */
-function ChartTooltip({ active, payload, unit, highlights, periods, focused, panel, width = 0 }: ChartTooltipProps) {
+function ChartTooltip({ active, payload, unit, highlights, spans, focused, panel, width = 0 }: ChartTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const point = payload[0].payload;
   const { poe50, actual, live, band, time, forecastLine, forecastIssuedAt } = point;
@@ -129,12 +129,12 @@ function ChartTooltip({ active, payload, unit, highlights, periods, focused, pan
   }
 
   const current = focused ?? (highlights && atMinute(highlights.events, point.t)[0]);
-  const original = highlights && !focused?.period ? atMinute(highlights.original, point.t)[0] : undefined;
+  const original = highlights && !focused?.period && !focused?.ramp ? atMinute(highlights.original, point.t)[0] : undefined;
   const record = current ?? original;
   const left = record && point.t > 800 && !panel && !focused;
   const tooltip = (
     <div className="chart-tooltip" style={{
-      color: record && recordColor(record, periods),
+      color: record && recordColor(record, spans),
       transform: left ? 'translateX(' + (245 - width) + 'px)' : undefined,
     }}>
       {record && highlights ? <RecordDetails highlights={highlights} point={point}
@@ -243,15 +243,21 @@ export default function ForecastChart({
     hasForecastLine ? currentForecast : undefined,
     live ? now : undefined,
   );
-  const highlights = comparison && buildHighlights(comparison, metric, now, live, stale, currentForecast, comparablePv);
-  const periods = visiblePeriods(highlights?.events ?? []);
-  const spanSpace = periods.length * spanHeight;
+  const highlights = useMemo(() => comparison &&
+    buildHighlights(comparison, metric, now, live, stale, currentForecast, comparablePv),
+    [comparison, metric, now, live, stale, currentForecast, comparablePv]);
+  const spans = visibleSpans(highlights?.events ?? []);
+  const spanSpace = spans.length * spanHeight;
   const active = highlights?.events.find(e => recordKey(e) === (hovered ?? selected));
   const links = {
-    periods, active,
-    onHover(key: string | null) {
+    spans, active,
+    onHover(key: string) {
       setHovered(key);
-      if (key) setDismissed(false);
+      setDismissed(false);
+    },
+    onLeave(key: string) {
+      // Focusing a different record can scroll the old one out from under the pointer.
+      setHovered(prev => prev === key ? null : prev);
     },
     onSelect(key: string | null) {
       setHovered(null);
@@ -259,14 +265,13 @@ export default function ForecastChart({
       setDismissed(key == null);
     },
   };
-  // Anchor comparisons to the named event, even when a peak, ramp and
-  // one or more periods cover the same half-hour.
-  const anchor = active && (active.period
-    ? Math.ceil((active.start + active.end + 1) / 2) * 30
+  const anchor = active && (active.period || active.ramp
+    ? Math.ceil((spanStart(active) / 30 + active.end + 1) / 2) * 30
     : (active.pivot + 1) * 30);
   const pinned = active && data.find(p => p.t === anchor);
-  const { domain, ticks } = yScale(metric, liveActual, hasForecastLine ? currentForecast : undefined);
-  const xMin = periods.some(e => e.start === 0) ? 0 : (data[0]?.t ?? 30);
+  const { domain, ticks } = yScale(metric, liveActual, hasForecastLine ? currentForecast : undefined,
+    highlights?.events.filter(isPoint).map(e => e.value));
+  const xMin = spans.some(e => spanStart(e) === 0) ? 0 : (data[0]?.t ?? 30);
   const panel = width < 600 ? panelRef.current : null;
   const tooltipX = Math.max(8, width - TOOLTIP_WIDTH - 8);
 
@@ -303,7 +308,7 @@ export default function ForecastChart({
         {pinned && <div className="record-pinned" style={{
           top: 8 + spanSpace, ...(pinned.t > 800 ? { left: 61, right: 'auto' } : {}),
         }}>
-          <ChartTooltip active unit={unit} focused={active} highlights={highlights} periods={periods} panel={panel} width={width} payload={[{ payload: pinned }]} />
+          <ChartTooltip active unit={unit} focused={active} highlights={highlights} spans={spans} panel={panel} width={width} payload={[{ payload: pinned }]} />
         </div>}
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
@@ -337,7 +342,7 @@ export default function ForecastChart({
             />
             <Tooltip
               content={pinned || dismissed ? () => null :
-                <ChartTooltip unit={unit} highlights={highlights} periods={periods} panel={panel} width={width} />}
+                <ChartTooltip unit={unit} highlights={highlights} spans={spans} panel={panel} width={width} />}
               wrapperStyle={{ display: pinned || dismissed ? 'none' : undefined }}
               position={{ x: tooltipX, y: 8 + spanSpace }}
               isAnimationActive={false}
@@ -423,7 +428,7 @@ export default function ForecastChart({
               />
             )}
             {highlights?.events.length ? (
-              <Customized component={<RecordOverlay {...links} events={highlights.events} points={data} />} />
+              <Customized component={<RecordOverlay {...links} events={highlights.events} />} />
             ) : null}
           </ComposedChart>
         </ResponsiveContainer>

@@ -470,7 +470,4 @@
   .controls:has(+ #diagnostics-panel) .region-switcher button {
     padding-inline: 8px;
   }
-  .controls:has(+ #diagnostics-panel) .errors-control {
-    margin: 0;
-  }
 }

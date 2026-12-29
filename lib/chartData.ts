@@ -150,8 +150,9 @@ export function yScale(
   metric: Metric,
   liveActual?: LivePoint[],
   currentForecast?: CurrentForecastProp,
+  markerValues: number[] = [],
 ): { domain: [number, number]; ticks: number[] } {
-  const vals: number[] = [];
+  const vals: number[] = [...markerValues];
   for (const arr of [metric.poe10, metric.poe50, metric.poe90, metric.actual]) {
     for (const v of arr) if (v != null) vals.push(v);
   }
