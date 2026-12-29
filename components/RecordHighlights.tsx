@@ -1,5 +1,5 @@
 import { minuteLabel, type ChartPoint } from '@/lib/chartData';
-import { atMinute, channelName, dateLabel, type Highlights, type RecordEvent } from '@/lib/records';
+import { channelName, dateLabel, type Highlights, type RecordEvent } from '@/lib/records';
 
 const time = (i: number) => minuteLabel((i + 1) * 30);
 const range = (e: RecordEvent) => e.period ? time(e.start - 1) + '–' + time(e.end)
@@ -13,13 +13,13 @@ function Pair({ label, value, accent }: { label: string; value: string; accent?:
   </div>;
 }
 
-export function RecordDetails({ highlights, point, focused }: {
+export function RecordDetails({ highlights, point, focused, current, original }: {
   highlights: Highlights;
   point: ChartPoint;
   focused?: RecordEvent;
+  current?: RecordEvent;
+  original?: RecordEvent;
 }) {
-  const current = focused ?? atMinute(highlights.events, point.t)[0];
-  const original = focused?.period ? undefined : atMinute(highlights.original, point.t)[0];
   const e = current ?? original;
   if (!e) return null;
   const previous = e.benchmark;
@@ -58,12 +58,18 @@ export function RecordDetails({ highlights, point, focused }: {
   );
 }
 
-// Duration colours and shapes are shared by the cap, curve midpoint and summary.
+// Keep the same accent across the cap, curve, summary and tooltip.
 const styles = [
-  { color: '#3068a1', shape: 'circle' }, { color: '#804988', shape: 'square' },
-  { color: '#99601b', shape: 'triangle' }, { color: '#43694b', shape: 'cross' },
+  { color: '#42698d', shape: 'circle' }, { color: '#79567e', shape: 'square' },
+  { color: '#88612e', shape: 'triangle' }, { color: '#506b54', shape: 'cross' },
 ];
 const styleFor = (index: number) => styles[index % styles.length];
+const primary = (e: RecordEvent) => e.major && !e.ramp;
+export function recordColor(e: RecordEvent, periods: RecordEvent[]) {
+  if (primary(e)) return '#006960';
+  const index = periods.indexOf(e);
+  return index >= 0 ? styleFor(index).color : '#52676a';
+}
 export const recordKey = (e: RecordEvent) =>
   [e.channel, e.period?.key ?? e.title, e.start, e.end, e.pivot].join('/');
 export const spanHeight = 21;
@@ -127,7 +133,8 @@ interface SummaryProps extends LinkProps {
 export function RecordSummaries(props: SummaryProps) {
   const { highlights, periods, active, since } = props;
   const lines = highlights.events.filter(e => e.summary && !e.period)
-    .sort((a, b) => Number(b.major) - Number(a.major) || a.pivot - b.pivot).concat(periods);
+    .sort((a, b) => Number(primary(b)) - Number(primary(a)) ||
+      Number(b.major) - Number(a.major) || a.pivot - b.pivot).concat(periods);
   const note = lines.some(e => e.trackerOnly || e.history?.some(s => s.includes('*')));
   const hoverNote = [...highlights.events, ...highlights.original].some(e => e.trackerOnly);
   if (!lines.length && !hoverNote) return null;
@@ -136,9 +143,12 @@ export function RecordSummaries(props: SummaryProps) {
       {lines.map(e => {
         const index = periods.indexOf(e);
         const key = recordKey(e);
+        const style = { color: recordColor(e, periods) };
         const contents = <>
           <svg width="14" height="14" viewBox="-7 -7 14 14" aria-hidden="true" fill="currentColor">
-            {e.period ? <SymbolMark index={index} /> : e.major ? <path d="M0 -5L5 0L0 5L-5 0Z" />
+            {e.period ? <g transform="scale(.85)"><SymbolMark index={index} /></g>
+              : primary(e) ? <path d="M0 -6L6 0L0 6L-6 0Z" />
+              : e.major ? <path d="M0 -4L4 0L0 4L-4 0Z" />
               : e.ramp ? <path d={e.ramp === 'rise' ? 'M-5 4L5 -4' : 'M-5 -4L5 4'} stroke="currentColor" strokeWidth={2} />
               : <circle r={3} />}
           </svg>
@@ -150,11 +160,11 @@ export function RecordSummaries(props: SummaryProps) {
         </>;
         return e.period || e.major ? (
           <button type="button" key={key} className="record-row" {...link(e, props)}
-            style={e.period ? { color: styleFor(index).color } : undefined}
+            style={style}
             aria-pressed={active === e}>
             {contents}
           </button>
-        ) : <div className="record-row" key={key}>{contents}</div>;
+        ) : <div className="record-row" style={style} key={key}>{contents}</div>;
       })}
       {(note || hoverNote) && <small className={'record-note' + (note ? '' : ' on-inspection')}>
         * Based on tracker data{since && ' since ' + dateLabel(since)}.
@@ -188,7 +198,7 @@ export function RecordOverlay(props: OverlayProps) {
   const { xAxisMap, yAxisMap, offset, events, points, periods, active } = props;
   const x = xAxisMap?.[0]?.scale, y = yAxisMap?.[0]?.scale;
   if (!x || !y) return null;
-  const major = events.filter(e => e.major);
+  const major = events.filter(e => e.major).sort((a, b) => Number(primary(b)) - Number(primary(a)));
   // A peak and a ramp may terminate at the same point. Keep one diamond
   // there and reveal the comparison for the row being inspected.
   const markers = major.filter((e, i) => !major.slice(0, i).some(other =>
@@ -210,26 +220,27 @@ export function RecordOverlay(props: OverlayProps) {
       {periods.map((e, index) => {
         const left = x(e.start * 30), right = x((e.end + 1) * 30);
         const rowY = 12 + index * spanHeight;
-        const color = styleFor(index).color;
+        const color = recordColor(e, periods);
         const selected = e === active;
         const { cx, cy, top } = centres[index];
         return (
-          <g key={recordKey(e)} className="record-span" fill={color} opacity={!active || selected ? 1 : 0.35}>
+          <g key={recordKey(e)} className="record-span" color={color} fill={color}
+            opacity={selected ? 1 : active ? 0.35 : 0.8}>
             {selected && offset && <rect x={left} y={offset.top} width={right - left} height={offset.height}
               opacity={0.08} pointerEvents="none" />}
             <g className="record-cap" transform={`translate(0,${rowY})`} {...link(e, props)} aria-hidden="true">
               <rect x={left - 8} y={-10} width={right - left + 16} height={20} fill="transparent" />
               <path d={`M${left} 0H${right}M${left} -5v10M${right} -5v10`}
-                fill="none" stroke={color} strokeWidth={selected ? 2.5 : 1.7} />
-              <g transform={`translate(${cx},0)`}><SymbolMark index={index} /></g>
+                fill="none" stroke={color} strokeWidth={selected ? 2 : 1.4} />
+              <g transform={`translate(${cx},0) scale(${selected ? 1 : 0.8})`}><SymbolMark index={index} /></g>
             </g>
             {top !== cy && <line x1={cx} x2={cx} y1={top} y2={cy}
-              stroke={color} pointerEvents="none" />}
+              stroke={color} opacity={selected ? 1 : 0.55} pointerEvents="none" />}
             <g className="record-period-marker" transform={`translate(${cx},${top})`}
               {...link(e, props)} role="button" tabIndex={0} aria-pressed={selected}
               aria-label={[title(e), range(e), e.amount].join('. ')}>
               <circle r={10} fill="transparent" />
-              <g transform={selected ? 'scale(1.35)' : undefined}><SymbolMark index={index} /></g>
+              <g transform={selected ? 'scale(1.2)' : 'scale(.8)'}><SymbolMark index={index} /></g>
             </g>
           </g>
         );
@@ -238,13 +249,13 @@ export function RecordOverlay(props: OverlayProps) {
         const t = (e.pivot + 1) * 30;
         const selected = active?.major && active.channel === e.channel && active.pivot === e.pivot;
         return (
-          <g key={recordKey(e)} className="record-marker"
+          <g key={recordKey(e)} className="record-marker" color={recordColor(e, periods)}
             transform={`translate(${x(t)},${y(e.value)})`} {...link(e, props)}
             tabIndex={0} role="button" aria-pressed={!!selected}
             aria-label={[title(e), channel(e), range(e), e.amount, e.summary, ...(e.history ?? []), ...e.detail].join('. ')}>
-            <circle r={10} fill={selected ? '#00696024' : 'transparent'} />
-            <path d="M0 -6L6 0L0 6L-6 0Z" fill="#006960" stroke="#fcfbf8" strokeWidth={1.5}
-              transform={selected ? 'scale(1.3)' : undefined} />
+            <circle r={10} fill="currentColor" fillOpacity={selected ? 0.18 : primary(e) ? 0.1 : 0} />
+            <path d="M0 -6L6 0L0 6L-6 0Z" fill="currentColor" stroke="#fcfbf8" strokeWidth={1.5}
+              transform={primary(e) ? (selected ? 'scale(1.45)' : 'scale(1.25)') : (selected ? 'scale(1.1)' : 'scale(.85)')} />
           </g>
         );
       })}

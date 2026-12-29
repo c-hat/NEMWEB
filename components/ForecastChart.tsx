@@ -23,7 +23,7 @@ import {
   type CurrentForecastProp,
 } from '@/lib/chartData';
 import { atMinute, buildHighlights, type Comparison, type Highlights, type RecordEvent } from '@/lib/records';
-import { RecordDetails, RecordOverlay, RecordSummaries, recordKey, spanHeight, visiblePeriods } from './RecordHighlights';
+import { RecordDetails, RecordOverlay, RecordSummaries, recordColor, recordKey, spanHeight, visiblePeriods } from './RecordHighlights';
 import type { Metric } from '@/lib/data';
 import type { LivePoint } from '@/lib/live';
 
@@ -93,6 +93,7 @@ interface TooltipPayloadItem {
 
 interface ChartTooltipProps {
   highlights?: Highlights;
+  periods: RecordEvent[];
   focused?: RecordEvent;
   panel?: HTMLDivElement | null;
   width?: number;
@@ -102,7 +103,7 @@ interface ChartTooltipProps {
 }
 
 /** Tooltip: time, POE50, Actual (live or settled), Δ vs forecast, and current forecast. */
-function ChartTooltip({ active, payload, unit, highlights, focused, panel, width = 0 }: ChartTooltipProps) {
+function ChartTooltip({ active, payload, unit, highlights, periods, focused, panel, width = 0 }: ChartTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const point = payload[0].payload;
   const { poe50, actual, live, band, time, forecastLine, forecastIssuedAt } = point;
@@ -127,12 +128,17 @@ function ChartTooltip({ active, payload, unit, highlights, focused, panel, width
     );
   }
 
-  const record = highlights && (focused || atMinute(highlights.events, point.t).length > 0 ||
-    atMinute(highlights.original, point.t).length > 0);
+  const current = focused ?? (highlights && atMinute(highlights.events, point.t)[0]);
+  const original = highlights && !focused?.period ? atMinute(highlights.original, point.t)[0] : undefined;
+  const record = current ?? original;
   const left = record && point.t > 800 && !panel && !focused;
   const tooltip = (
-    <div className="chart-tooltip" style={left ? { transform: 'translateX(' + (245 - width) + 'px)' } : undefined}>
-      {record ? <RecordDetails highlights={highlights} point={point} focused={focused} /> : <>
+    <div className="chart-tooltip" style={{
+      color: record && recordColor(record, periods),
+      transform: left ? 'translateX(' + (245 - width) + 'px)' : undefined,
+    }}>
+      {record && highlights ? <RecordDetails highlights={highlights} point={point}
+        focused={focused} current={current} original={original} /> : <>
         <div className="tt-time">{time}</div>
         <div className="tt-row">
           <span>POE50</span>
@@ -297,7 +303,7 @@ export default function ForecastChart({
         {pinned && <div className="record-pinned" style={{
           top: 8 + spanSpace, ...(pinned.t > 800 ? { left: 61, right: 'auto' } : {}),
         }}>
-          <ChartTooltip active unit={unit} focused={active} highlights={highlights} panel={panel} width={width} payload={[{ payload: pinned }]} />
+          <ChartTooltip active unit={unit} focused={active} highlights={highlights} periods={periods} panel={panel} width={width} payload={[{ payload: pinned }]} />
         </div>}
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
@@ -331,7 +337,7 @@ export default function ForecastChart({
             />
             <Tooltip
               content={pinned || dismissed ? () => null :
-                <ChartTooltip unit={unit} highlights={highlights} panel={panel} width={width} />}
+                <ChartTooltip unit={unit} highlights={highlights} periods={periods} panel={panel} width={width} />}
               wrapperStyle={{ display: pinned || dismissed ? 'none' : undefined }}
               position={{ x: tooltipX, y: 8 + spanSpace }}
               isAnimationActive={false}

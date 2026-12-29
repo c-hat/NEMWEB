@@ -97,10 +97,16 @@ test('inspects a dated record on hover or keyboard and clears on region change',
 test('centres both duration symbols and links each to the right span even over a peak', async ({ page }) => {
   const chart = await fixture(page);
   await expect(chart.locator('.record-span')).toHaveCount(2);
+  const diamond = await chart.locator('.record-marker path').boundingBox();
   for (const [i, name] of ['Sustained high demand', 'Demand milestone'].entries()) {
     const row = chart.locator('button.record-row').filter({ hasText: name });
     const span = chart.locator('.record-span').nth(i);
     const marker = span.locator('.record-period-marker');
+    const accent = await marker.evaluate(el => getComputedStyle(el).fill);
+    const symbol = marker.locator('g');
+    const restingWidth = (await symbol.boundingBox())!.width;
+    expect(restingWidth).toBeLessThan(diamond!.width * 0.6);
+    await expect(row.locator('strong')).toHaveCSS('color', accent);
     const mid = await span.locator('.record-cap path').evaluate(el => {
       const r = el.getBoundingClientRect();
       return (r.left + r.right) / 2;
@@ -112,11 +118,15 @@ test('centres both duration symbols and links each to the right span even over a
       await expect(row).toHaveAttribute('aria-pressed', 'true');
       await expect(span.locator(':scope > rect')).toHaveCount(1);
       await expect(chart.locator('.record-details:visible strong')).toHaveText(name + '*');
+      await expect(chart.locator('.record-details:visible strong')).toHaveCSS('color', accent);
+      await expect(chart.locator('.record-details:visible .record-gap')).toHaveCSS('color', accent);
+      expect((await symbol.boundingBox())!.width).toBeGreaterThan(restingWidth);
       await page.mouse.move(1, 1);
       await expect(row).toHaveAttribute('aria-pressed', 'false');
     }
     await row.focus();
     await expect(marker).toHaveAttribute('aria-pressed', 'true');
+    await expect(chart.locator('.record-details:visible strong')).toHaveCSS('color', accent);
     await row.press('Escape');
     await expect(marker).toHaveAttribute('aria-pressed', 'false');
   }
@@ -133,6 +143,9 @@ test.describe('narrow screen', () => {
     await expect(chart.locator('.record-panel')).toBeEmpty();
     await chart.locator('.record-period-marker').first().tap();
     await expect(chart.locator('.record-panel strong')).toHaveText('Sustained high demand*');
+    const color = await chart.locator('.record-period-marker').first().evaluate(el => getComputedStyle(el).fill);
+    await expect(chart.locator('.record-panel strong')).toHaveCSS('color', color);
+    await expect(chart.locator('.record-panel .chart-tooltip')).toHaveCSS('border-left-color', color);
     await chart.locator('.record-row').first().tap();
     await expect(chart.locator('.record-marker')).toHaveAttribute('aria-pressed', 'true');
     await expect(chart.locator('.record-panel strong')).toHaveText('High demand*');

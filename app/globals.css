@@ -789,7 +789,7 @@ body {
 .chart-body { position: relative; }
 .record-marker, .record-period-marker { cursor: pointer; }
 .record-marker:focus-visible, .record-period-marker:focus-visible { outline: none; }
-.record-marker:focus-visible > circle, .record-period-marker:focus-visible > circle { stroke: #006960; stroke-width: 2; }
+.record-marker:focus-visible > circle, .record-period-marker:focus-visible > circle { stroke: currentColor; stroke-width: 2; }
 .record-pinned {
   position: absolute;
   right: 8px;
@@ -809,7 +809,7 @@ body {
 .record-panel .chart-tooltip:has(.record-details) {
   width: 100%;
   margin-bottom: 8px;
-  border-left: 3px solid #006960;
+  border-left: 3px solid currentColor;
 }
 .record-panel .tt-row { gap: 4px; }
 .record-details .record-heading {
@@ -820,9 +820,9 @@ body {
   margin-bottom: 6px;
 }
 .record-heading strong, .record-details .record-gap {
-  color: #006960;
   font-weight: 600;
 }
+.record-details .tt-row:not(.record-gap) { color: var(--text); }
 .record-heading strong { font-size: .86rem; }
 .record-heading time, .record-row time, .record-details small,
 .record-summaries small {
@@ -847,7 +847,6 @@ body {
   gap: 2px 8px;
   padding: 6px 7px;
   width: 100%;
-  color: #006960;
   background: none;
   border: 0;
   border-radius: 4px;
