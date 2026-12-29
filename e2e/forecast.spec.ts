@@ -20,7 +20,16 @@ test('recovers late plumes and rolls an open live chart across AEST midnight', a
   await page.route('**/*', async (route) => {
     const path = new URL(route.request().url()).pathname;
     let body: unknown;
-    if (path.endsWith('/api/days') || path.endsWith('/data/index.json')) body = [{ date: '2026-12-21' }];
+    if (path.includes('/forecast-records')) {
+      // Leave the new day without a comparison until its own reference arrives.
+      body = { id: 'forecast-records', version: '1.0.0', data: {
+        tradingDate: '2026-12-22',
+        regions: { NEM: { demand: {
+          since: '2025-05-12', days: 500, yearDays: 365, season: 'Summer', allowance: 150,
+          excluded: [], thresholds: [], rules: { high: { record: { value: 495, date: '2026-01-01' } } },
+        } } },
+      } };
+    } else if (path.endsWith('/api/days') || path.endsWith('/data/index.json')) body = [{ date: '2026-12-21' }];
     else if (path.endsWith('/api/latest') || path.endsWith('/data/latest.json'))
       body = { date: '2026-12-21' };
     else if (path.endsWith('/api/live') || path.endsWith('/today-live.json'))
@@ -46,12 +55,15 @@ test('recovers late plumes and rolls an open live chart across AEST midnight', a
   await page.clock.runFor(5 * 60_000);
   await expect(page.locator('.forecast-issued')).toBeVisible();
   await expect(page.locator('.recharts-area path.recharts-area-area').first()).toBeVisible();
+  await expect(page.locator('.record-marker')).toHaveCount(1);
   await page.clock.runFor(5 * 60_000);
   await expect(page.locator('#date-select')).toHaveValue('2026-12-23');
   await expect(page.locator('.forecast-issued')).toHaveCount(0);
+  await expect(page.locator('.record-marker')).toHaveCount(0);
   publishedDate = '2026-12-23';
   await page.clock.runFor(5 * 60_000);
   await expect(page.locator('.forecast-issued')).toBeVisible();
+  await expect(page.locator('.record-marker')).toHaveCount(0);
   await page.locator('#date-select').fill('2026-12-21');
   await expect(page.locator('#date-select')).toHaveValue('2026-12-21');
   await page.clock.runFor(5 * 60_000);
@@ -172,4 +184,43 @@ test('links reserve inspection and historical revisions, retaining date and regi
   await expect(page.locator('#date-select')).toHaveValue(date);
   await expect(page.getByRole('region', { name: /VIC — Demand forecast chart/ })).toBeVisible();
   await expect(page.locator('.region-switcher .active')).toHaveText('VIC');
+});
+
+test('keeps the selected date across archive gaps and loads unlisted days when available', async ({ page }) => {
+  const first = '2026-12-23', last = '2026-12-28';
+  await page.clock.install({ time: new Date('2026-12-29T12:00:00+10:00') });
+  await page.route('**/*', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const match = path.match(/\/(?:api\/day|data)\/(2026-12-\d{2})(?:\.json)?$/);
+    if (path.endsWith('/api/days') || path.endsWith('/data/index.json'))
+      return route.fulfill({ json: [{ date: first }, { date: last }] });
+    if (path.endsWith('/api/latest') || path.endsWith('/data/latest.json'))
+      return route.fulfill({ json: { date: last } });
+    if (path.endsWith('/api/live') || path.endsWith('/today-live.json'))
+      return route.fulfill({ json: { updatedAt: last, regions: {} } });
+    if (match?.[1] === '2026-12-26')
+      return route.fulfill({ status: 404, json: {} });
+    if (match || path.endsWith('/data/today.json')) {
+      const day = buildLiveOnlyDayData(match?.[1] ?? '2026-12-29');
+      day.forecastIssuedAt = day.tradingDate + 'T00:00+10:00';
+      return route.fulfill({ json: day });
+    }
+    if (path.includes('/analyses/') || path.includes('/forecast-records/') || path.endsWith('rankings.json'))
+      return route.fulfill({ json: { data: { regions: {} }, regions: {} } });
+    return route.continue();
+  });
+  await page.goto('/');
+  const date = page.locator('#date-select');
+  await expect(date).toHaveValue('2026-12-29');
+  await date.fill('2026-12-26');
+  await expect(page.getByText(/Data for 26\/12\/2026 is unavailable/)).toBeVisible();
+  await expect(date).toHaveValue('2026-12-26');
+  await expect(page.locator('.forecast-issued')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Next day' }).click();
+  await expect(date).toHaveValue(last);
+  await date.fill('2026-12-25');
+  await expect(page.locator('.forecast-issued')).toContainText('25/12/2026');
+  await date.fill('2026-12-26');
+  await page.getByRole('button', { name: 'Previous day' }).click();
+  await expect(date).toHaveValue('2026-12-25');
 });

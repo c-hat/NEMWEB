@@ -18,11 +18,13 @@ import {
   formatDisplayDate,
   formatIssued,
   REGION_LABELS,
+  REGIONS,
   SELECTABLE_REGIONS,
   type DayData,
   type Rankings,
   type SelectableRegion,
 } from '@/lib/dataClient';
+import { useRecords } from '@/lib/useRecords';
 import { useLiveData } from '@/lib/useLiveData';
 import { useSystemContext } from '@/lib/useSystemContext';
 import { fetchLiveFile, type CurrentForecast, type ForecastSeries, type LiveFile } from '@/lib/live';
@@ -31,18 +33,17 @@ import { useTodayForecast } from '@/lib/useTodayForecast';
 
 /** Sum the 5 AEMO regions' POE50 forecast to produce a NEM aggregate series. */
 function sumNemForecast(cf: CurrentForecast): ForecastSeries | undefined {
-  const codes = ['NSW1', 'VIC1', 'QLD1', 'SA1', 'TAS1'] as const;
-  const available = codes.map((r) => cf.regions[r]).filter((s): s is ForecastSeries => s != null);
-  if (available.length === 0) return undefined;
-  const base = available[0];
-  const poe50 = base.intervals.map((_, i) => {
-    let total: number | null = 0;
-    for (const s of available) {
-      const v = s.poe50[i] ?? null;
-      if (v === null || total === null) {
-        total = null;
-        break;
-      }
+  const base = cf.regions[REGIONS[0]];
+  if (!base || REGIONS.some(r => !cf.regions[r])) return undefined;
+  const series = REGIONS.map(r => {
+    const { intervals, poe50 } = cf.regions[r];
+    return new Map(intervals.map((ts, i) => [Date.parse(ts), poe50[i]]));
+  });
+  const poe50 = base.intervals.map(ts => {
+    let total = 0;
+    for (const values of series) {
+      const v = values.get(Date.parse(ts));
+      if (v == null) return null;
       total += v;
     }
     return total;
@@ -183,7 +184,12 @@ export default function Home() {
     (async () => {
       try {
         const data = await fetchDay(selectedDate);
-        if (!cancelled) setDay(data);
+        if (data.tradingDate !== selectedDate) throw new Error('Trading date mismatch');
+        if (!cancelled) {
+          setDay(data);
+          // A dated file may arrive before the index refreshes.
+          setDates(current => current.includes(selectedDate) ? current : [...current, selectedDate].sort());
+        }
       } catch (e) {
         if (!cancelled) {
           setError(e instanceof Error ? e.message : String(e));
@@ -198,41 +204,12 @@ export default function Home() {
     };
   }, [selectedDate, todayDate, todayData]);
 
-  const currentIndex = dates.indexOf(selectedDate);
-  const hasPrev = currentIndex > 0;
-  const hasNext = currentIndex >= 0 && currentIndex < dates.length - 1;
-
   const dateSet = useMemo(() => new Set(dates), [dates]);
 
-  // The date picker allows any day in [min, max]; if a gap day is chosen, snap
-  // to the nearest available date so navigation stays on real data.
-  function pickDate(value: string) {
-    if (!value || !dates.length) return;
-    if (dateSet.has(value)) {
-      setSelectedDate(value);
-      return;
-    }
-    let prev: string | null = null;
-    let next: string | null = null;
-    for (const d of dates) {
-      if (d < value) prev = d;
-      else if (d > value) {
-        next = d;
-        break;
-      }
-    }
-    let snapped = prev ?? next;
-    if (prev && next) {
-      const dp = Date.parse(value) - Date.parse(prev);
-      const dn = Date.parse(next) - Date.parse(value);
-      snapped = dp <= dn ? prev : next;
-    }
-    if (snapped) setSelectedDate(snapped);
-  }
-
-  // Today usually has no data yet (the ingest lags a day). Extend the picker's
-  // max to today so its native "Today" button is selectable; pickDate() then
-  // snaps that choice to the most recent available day.
+  // Keep a date chosen in the calendar even if the index has a gap. The
+  // arrows still navigate between published days on either side of it.
+  const previousDate = dates.findLast(d => d < selectedDate);
+  const nextDate = dates.find(d => d > selectedDate);
   const todayISO = currentAestDate();
   const maxDate =
     dates.length && dates[dates.length - 1] > todayISO ? dates[dates.length - 1] : todayISO;
@@ -246,11 +223,21 @@ export default function Home() {
   // One hook fetches the whole live-data file (all regions, both metrics); it
   // no-ops when inactive. Region switches read from the file with no refetch.
   const isLive = !!todayDate && selectedDate === todayDate && !!todayData;
+  const comparisons = useRecords(activeView === 'forecast' ? selectedDate : '', region, isLive);
   const live = useLiveData(isLive);
   const systemContext = useSystemContext(activeView === 'system');
   const activeLiveDate = liveTradingDate(live.file) ?? initialLiveDate;
   const liveMatchesSelected = isLive && activeLiveDate === selectedDate;
   const liveRegion = liveMatchesSelected ? live.file?.regions[region] : undefined;
+
+  // The plotted live aggregate may contain partial observations.
+  const comparablePv = useMemo(() => {
+    if (region !== 'NEM' || !live.file || !liveRegion) return liveRegion?.rooftopPv;
+    const regions = live.file.regions;
+    const times = REGIONS.map(r => new Set(regions[r]?.rooftopPv
+      ?.filter(p => p.value != null).map(p => Date.parse(p.ts))));
+    return liveRegion.rooftopPv.filter(p => times.every(t => t.has(Date.parse(p.ts))));
+  }, [live.file, liveRegion, region]);
 
   function inspect(code: SelectableRegion, metric: Measure, ts: string) {
     const { date, index } = tradingSlot(ts);
@@ -342,9 +329,10 @@ export default function Home() {
                 className="chevron"
                 onClick={() => {
                   setInspectionDate('');
-                  setSelectedDate(inspecting ? dates[dates.length - 1] : dates[currentIndex - 1]);
+                  const target = inspecting ? dates.at(-1) : previousDate;
+                  if (target) setSelectedDate(target);
                 }}
-                disabled={inspecting ? !dates.length : !hasPrev}
+                disabled={inspecting ? !dates.length : !previousDate}
                 aria-label="Previous day"
               >
                 ‹
@@ -357,15 +345,17 @@ export default function Home() {
                 max={inspecting ? inspectionDate : maxDate}
                 value={diagnosticDate}
                 onChange={(e) => {
+                  const { value, validity } = e.currentTarget;
+                  if (!value || !validity.valid) return;
                   setInspectionDate('');
-                  pickDate(e.target.value);
+                  setSelectedDate(value);
                 }}
               />
               <button
                 type="button"
                 className="chevron"
-                onClick={() => hasNext && setSelectedDate(dates[currentIndex + 1])}
-                disabled={inspecting || !hasNext}
+                onClick={() => nextDate && setSelectedDate(nextDate)}
+                disabled={inspecting || !nextDate}
                 aria-label="Next day"
               >
                 ›
@@ -429,7 +419,7 @@ export default function Home() {
         </section>
       )}
 
-      {activeView === 'forecast' && day && day.forecastIssuedAt && (
+      {activeView === 'forecast' && day?.tradingDate === selectedDate && day.forecastIssuedAt && (
         <p
           className="forecast-issued"
           aria-label={`Day-ahead POE forecast issued ${formatIssued(day.forecastIssuedAt)}; POE50 line and POE10 to POE90 band`}
@@ -440,7 +430,13 @@ export default function Home() {
         </p>
       )}
 
-      {activeView === 'forecast' && error && <p className="error">Error loading data: {error}</p>}
+      {activeView === 'forecast' && error && (
+        selectedDate && !dateSet.has(selectedDate) ? (
+          <p className="status" role="status">
+            Data for {formatDisplayDate(selectedDate)} is unavailable. Use the arrows to browse available days.
+          </p>
+        ) : <p className="error">Error loading data: {error}</p>
+      )}
       {activeView === 'forecast' && isLive && !day?.forecastIssuedAt && (
         <p className="status" role="status">
           Day-ahead forecast bands are awaiting publication. Retrying automatically.
@@ -482,6 +478,7 @@ export default function Home() {
           <ForecastChart
             title={`${REGION_LABELS[region]} — Demand`}
             unit="MW"
+            comparison={comparisons('demand')}
             metric={regionData.demand}
             liveActual={liveMatchesSelected ? (liveRegion?.demand ?? []) : undefined}
             live={isLive}
@@ -492,6 +489,8 @@ export default function Home() {
           <ForecastChart
             title={`${REGION_LABELS[region]} — Rooftop PV`}
             unit="MW"
+            comparison={comparisons('rooftopPv')}
+            comparablePv={comparablePv}
             metric={regionData.rooftopPv}
             liveActual={liveMatchesSelected ? (liveRegion?.rooftopPv ?? []) : undefined}
             live={isLive}

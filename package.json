@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "records": "python3 -m analysis.records",
+    "predev": "npm run records",
+    "prebuild": "npm run records",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

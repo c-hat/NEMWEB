@@ -100,3 +100,8 @@ export function getDemandErrorRankings(): Promise<Rankings> {
 export function getDiagnostics(date: string): Promise<import('./diagnostics').Archive> {
   return fetchApiJson(`/api/diagnostics/${encodeURIComponent(date)}`);
 }
+
+export function getRecords<T>(date?: string) {
+  const query = date ? `?date=${encodeURIComponent(date)}` : '';
+  return fetchApiJson<AnalysisPayload<T>>('/api/analyses/forecast-records' + query);
+}
