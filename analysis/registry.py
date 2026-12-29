@@ -45,6 +45,14 @@ class AnalysisDefinition:
 
 
 ANALYSIS_DEFINITIONS: dict[str, AnalysisDefinition] = {
+    "forecast-records": AnalysisDefinition(
+        id="forecast-records", type="record-comparison", label="Forecast Tracker records",
+        description="Dated comparisons of half-hourly demand and rooftop PV with earlier observations.",
+        inputs=["aemo-nemweb.demand.actual", "aemo-nemweb.rooftopPv.actual", "aemo.qed.records",
+                "aemo.summer-outlook.records", "aemo.mmsdm.rooftopPv.actual"],
+        parameters={"calibrationThrough": "2026-12-23", "margin": 0.02, "rank": 5, "months": 12, "minDays": 330,
+                    "percentiles": [1, 99], "rampHours": [1, 3]},
+    ),
     FORECAST_ERROR_RANKING_ID: AnalysisDefinition(
         id=FORECAST_ERROR_RANKING_ID,
         type="forecast-error-ranking",

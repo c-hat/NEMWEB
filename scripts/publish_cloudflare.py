@@ -9,6 +9,7 @@ metadata so the Worker can serve browser API responses from Cloudflare storage.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -472,6 +473,81 @@ def publish_sql(
             sql_path.unlink(missing_ok=True)
 
 
+RECORD_KEY = "analysis/forecast-records/1.0.0"
+
+
+def record_plan(data_dir: Path, temp: Path, previous: dict) -> tuple[list[Upload], str]:
+    """Write changed immutable month packs first, then switch a single R2 index."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from analysis.records import DEFINITION, summaries
+
+    months = {}
+    latest = None
+    for key, data in summaries(data_dir):
+        if key == "current":
+            latest = data
+        else:
+            months.setdefault(key[:7], {})[key] = data
+    if not latest:
+        raise ValueError("No archive available for record comparisons")
+    if previous.get("data", {}).get("through", "") > latest["through"]:
+        raise ValueError("Refusing to replace record comparisons with an older archive")
+
+    uploads = []
+    keys = {}
+    for month, days in months.items():
+        path = temp / f"{month}.json"
+        write_json(path, days)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:24]
+        keys[month] = f"{RECORD_KEY}/{month}-{digest}.json"
+        if previous.get("months", {}).get(month) != keys[month]:
+            uploads.append(Upload(path, keys[month]))
+    stamp = datetime.now(timezone.utc).isoformat()
+    index = temp / "records.json"
+    write_json(index, dict(id=DEFINITION.id, type=DEFINITION.type, version=DEFINITION.version,
+                           inputs=DEFINITION.inputs, parameters=DEFINITION.parameters,
+                           generatedAt=stamp, months=keys, data=latest))
+    uploads.append(Upload(index, RECORD_KEY + ".json"))
+    sql = statement(
+        "INSERT INTO analyses (id,type,label,inputs_json,parameters_json,version,updated_at) VALUES "
+        f"('forecast-records','record-comparison','Forecast Tracker records',{sql_json(DEFINITION.inputs)},"
+        f"{sql_json(DEFINITION.parameters)},{sql_quote(DEFINITION.version)},{sql_quote(stamp)}) "
+        "ON CONFLICT(id) DO UPDATE SET version=excluded.version,parameters_json=excluded.parameters_json,"
+        "inputs_json=excluded.inputs_json,updated_at=excluded.updated_at"
+    )
+    for period, key in {**keys, "current": RECORD_KEY + ".json"}.items():
+        sql += statement(
+            "INSERT INTO analysis_availability "
+            "(analysis_id,date_or_range,r2_key,generated_at,status,quality_json) VALUES "
+            f"('forecast-records',{sql_quote(period)},{sql_quote(key)},{sql_quote(stamp)},'available','{{}}') "
+            "ON CONFLICT(analysis_id,date_or_range) DO UPDATE SET r2_key=excluded.r2_key,"
+            "generated_at=excluded.generated_at,status=excluded.status"
+        )
+    return uploads, sql
+
+
+def publish_records(args, temp: Path):
+    worker_dir = args.worker_dir.resolve()
+    wrangler = wrangler_command(worker_dir)
+    previous = {}
+    if not args.dry_run:
+        manifest = temp / "previous.json"
+        result = subprocess.run([*wrangler, "r2", "object", "get",
+                                 f"{args.bucket}/{RECORD_KEY}.json", "--remote", "--file", str(manifest)],
+                                cwd=worker_dir, capture_output=True, text=True)
+        if result.returncode == 0:
+            previous = read_json(manifest)
+        elif not any(s in (result.stderr + result.stdout).lower()
+                     for s in ("does not exist", "not found", "no such key", "404")):
+            raise RuntimeError(f"Unable to read existing records index: {result.stderr}")
+    uploads, sql = record_plan(args.data_dir.resolve(), temp, previous)
+    publish_uploads(wrangler, worker_dir, args.bucket, uploads[:-1], args.concurrency, args.dry_run)
+    upload_one(wrangler, worker_dir, args.bucket, uploads[-1], args.dry_run)
+    if not args.skip_d1:
+        publish_sql(wrangler, worker_dir, args.database, sql, args.dry_run)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "public" / "data")
@@ -484,6 +560,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--briefing", type=Path,
                         help="Upload briefing JSON to analysis/forecaster-briefing/latest.json")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--only-records", action="store_true", help="Publish dated record comparisons only")
     mode.add_argument("--only-live", action="store_true", help="Only publish --live to R2")
     mode.add_argument("--only-today", action="store_true", help="Only publish today's forecast pointer to R2")
     parser.add_argument("--skip-d1", action="store_true", help="Upload R2 objects but skip D1 catalog writes")
@@ -502,6 +579,9 @@ def main(argv: list[str] | None = None) -> int:
     briefing_path = args.briefing.resolve() if args.briefing else None
 
     with tempfile.TemporaryDirectory() as tmp:
+        if args.only_records:
+            publish_records(args, Path(tmp))
+            return 0
         plan = create_plan(
             data_dir,
             generated_at,

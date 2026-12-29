@@ -498,3 +498,150 @@ System context includes `recentDemand` for the previous 60 days when available.
 The outlook compares absolute operational demand changes over the same window.
 Dated diagnostic `referenceErrors` use prior absolute day-ahead errors for the
 same region, measure and half-hour. Both require at least 20 valid samples.
+
+### Forecast Tracker record comparisons (v1.0.0)
+
+`GET /api/analyses/forecast-records?date=YYYY-MM-DD` serves a dated reference
+for the selected AEST day. Without a date it serves current record progressions.
+Both use the versioned analysis envelope above. Static equivalents live under
+`data/forecast-records/{YYYY-MM-DD,current}.json`, generated at build time.
+Missing analysis is optional. Do not substitute the current baseline on an old day.
+
+- Dated data has `tradingDate` and `regions[code][demand|rooftopPv]`. Each
+  measure includes the first valid date, complete day counts, excluded interval
+  indices, MW allowance, a seasonal label, rules and duration thresholds.
+- Rule IDs are `high`, demand-only `low`, and positive magnitudes `up1`, `down1`,
+  `up3`, `down3`. Each rule can include a prior record (MW, date and source),
+  same-season best and up to five daily extremes in the preceding year.
+  A record without an external citation is limited to tracker observations.
+  Optional `tracker` holds a distinct prior tracker extreme. With
+  `breakOnly`, only a strictly stronger archived actual qualifies against
+  that tracker comparison. Published comparisons take priority at the same
+  point. A single marker can describe both scopes.
+- Thresholds carry MW, direction, origin, prior crossing day count, last
+  occurrence and the six longest daily runs (in half-hours, sixth for ties).
+  Compare each day against the same cutoff. Gaps break runs and exclude
+  incomplete days from daily ranks. No display interpolation enters the analysis.
+- Current data has `through` and `regions[code][measure]` with chronological
+  record changes, optional `trackerChanges` for the separate tracker
+  standings, and latest duration records. Updated benchmarks can add tooltip
+  context but cannot cause historical markers. A corrected day rebuilds all
+  affected references. No existing day, live or forecast-error contract changes.
+
+#### Comparison rules and coverage
+
+Version 1.0.0 was calibrated through 23 December 2026. The comparison day
+ends at 24:00 AEST. Three consecutive half-hour readings support a one-hour
+ramp, seven support a three-hour ramp. The latest fresh POE50 takes precedence
+for unelapsed intervals. A gap can use day-ahead POE50 but cannot join two
+series into one run. Live PV stays provisional. The live five-minute demand
+feed has a different definition. The dated half-hour actual confirms demand.
+
+[Benchmark sources](../analysis/benchmarks.py) are effective from the day
+after each event. AEMO Quarterly Energy Dynamics reports are identified by
+quarter and PDF page. Use the reported whole MW unless the archive agrees to
+rounding and has finer precision. These are retrospective comparisons, so
+the confirming report can be published later than the event. Review new
+reports for like-for-like half-hour operational demand and distributed PV
+records. A source-free benchmark shows the tracker period. No rooftop low
+is tracked. An unsupported historical comparison stays hidden.
+
+The [AEMO Summer Outlook, p. 16](https://www.aemo.com.au/-/media/files/electricity/nem/system-operations/summer-operations/2026-27-aemo-summer-outlook.pdf#page=16)
+supplies regional and NEM maxima. Use the updated Queensland 11,170 MW
+figure there in preference to the preliminary Q1 2025 value. For the NEM
+minimum retain the Q3 report date matching actuals. On 7 January 2026
+the tracker peak of 33,645 MW beats 33,100 MW on 1 July 2025, while
+the AEMO peak remains 35,796 MW. The tracker marker carries an asterisk.
+
+PV archive highs are calculated from available AEMO ROOFTOP_PV_ACTUAL
+MEASUREMENT rows from March 2018. Retain the last high before tracker
+coverage and each subsequent daily record. Compare regional POWER directly
+and sum all five at a common interval for the NEM. Ignore missing intervals,
+satellite estimates and subregions. These are archive maxima, not AEMO
+declarations of all-time records. Retain QED citations for confirmed highs.
+Monthly MMSDM files cover through November 2026, with December highs
+checked against NEMWeb measurement files. A later unverified tracker
+reading carries the tracker caveat when used as a reference.
+
+The [January 2026 VIC peak](https://www.aemo.com.au/-/media/files/major-publications/qed/2026/qed-q1-2026.pdf#page=9)
+is the reference example. Select VIC on 27 January 2026 and inspect 18:00.
+The 10,736 MW reading exceeds the previous 10,576 MW by 160 MW.
+Two VIC readings on 11 November 2025 conflict with the
+[Q4 2025 low](https://www.aemo.com.au/-/media/files/major-publications/qed/2025/qed-q4-2025.pdf#page=11).
+Exclude the 312 and 321 MW observations from comparisons and coincident NEM
+totals while the archive retains those values. The chart and CSV keep them.
+
+Peaks and ramp magnitudes qualify from 98% of the record upwards. Lows
+qualify up to the previous low plus the larger of its absolute 2% margin
+and the regional allowance. Fixed levels and allowances below are in MW.
+All demand series also test crossings below zero.
+
+| Region | Demand below | Demand above | PV above | Low allowance |
+| --- | ---: | ---: | ---: | ---: |
+| NEM | 10,000 | 33,000 | 18,000 | 150 |
+| NSW | 3,000 | 13,000 | 6,500 | 50 |
+| VIC | 1,500 | 10,000 | 4,300 | 50 |
+| QLD | 3,000 | 10,000 | 5,500 | 50 |
+| SA | 0 | 3,000 | 2,100 | 25 |
+| TAS | 700 | 1,600 | 310 | 15 |
+
+Tracker near-records and forecast comparisons require 330 complete days.
+Earlier actuals can still set a tracker record against a previous observation.
+An external benchmark is eligible immediately after its record date.
+Seasonal comparisons require 80 complete days from earlier
+Australian seasons of the same name. Ranks and thresholds require history
+spanning a full calendar year and 330 complete days within it. Ranks use
+one daily result and count strictly stronger results. February 29 looks
+back to February 28. Half-hour levels use the outer 1% of ordered values
+from complete days, rounding the sample count up at each tail. PV uses the
+upper tail only. Apply the same MW threshold to every day in the comparison.
+
+A run counts consecutive qualifying half-hours within one day. A crossing
+must be strictly above or below its cutoff. Count only the longest run
+per prior day. The first five crossing days can receive a summary. After
+that, require a top-five duration, suppressing ties that extend past fifth.
+The threshold histogram `counts` gives prior day counts by run length.
+An asterisk identifies each tracker-only comparison, including every
+duration and milestone. Use one note below the chart for the start date.
+The capped spans above the plot carry no text. Matching symbols sit at
+the temporal midpoint of each span and on the curve. Interpolation is
+for display only. Overlapping markers move vertically with a leader to the
+curve. Hovering or selecting a span, symbol or summary reveals the same
+comparison. Diamonds and their summaries link in both directions.
+Keep the latest forecast's original dashed stroke.
+
+#### Archive replay
+
+The 365 dated files ending 23 December 2026 contained 363 complete demand
+days (two missing slots) and 360 complete PV days (eleven missing slots)
+per region, including the NEM. Of these files, 224 had enough earlier
+history for annual comparisons. Each pair below counts **demand / PV**
+days. Multiple means at least two visible events on that measure before
+overlapping markers were combined. Tooltip-only crossings do not count.
+
+| Region | Any highlight | Major | Multiple | Duration or milestone |
+| --- | ---: | ---: | ---: | ---: |
+| NEM | 15 / 38 | 2 / 21 | 9 / 21 | 3 / 11 |
+| NSW | 7 / 51 | 0 / 26 | 2 / 33 | 2 / 12 |
+| VIC | 19 / 39 | 4 / 17 | 5 / 19 | 4 / 10 |
+| QLD | 17 / 48 | 3 / 28 | 6 / 27 | 5 / 16 |
+| SA | 16 / 42 | 2 / 20 | 6 / 22 | 2 / 10 |
+| TAS | 28 / 50 | 5 / 30 | 9 / 25 | 6 / 11 |
+
+#### Publication and rollback
+
+- `npm run records` uses the Python standard library and builds dated
+  references, one next-day reference and a current summary. The static
+  dev and build scripts run it automatically. Generated files are ignored.
+- The ingest workflow runs `python3 scripts/publish_cloudflare.py --only-records`
+  after core publication, including backfills. Dispatch with `records_only=true`
+  to rebuild just these comparisons from the committed archive after a
+  benchmark change. Use `--dry-run --skip-d1`
+  for a local preview. Changed monthly packs go to R2 first, followed by
+  the current manifest. D1 availability is per month and current summary.
+  The Worker can serve this endpoint with R2 alone.
+- Release the Worker and publish the archive before enabling API-mode
+  highlights. Verify the example above in both modes. A missing dated
+  object leaves the base chart visible. Live pages retry every five minutes.
+  A missing current summary omits subsequent history only. Rebuild with
+  `NEXT_PUBLIC_RECORDS=off` to disable comparisons independently.

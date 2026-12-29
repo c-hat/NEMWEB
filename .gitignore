@@ -17,3 +17,6 @@ worker-startup.cpuprofile
 
 # Local diagnostic recovery. The deployed Worker reads these objects from R2.
 /public/data/diagnostics/
+
+# Derived at build time from the local archive
+/public/data/forecast-records/

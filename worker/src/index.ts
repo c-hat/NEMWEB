@@ -37,6 +37,7 @@ import {
   type StorageEnv,
 } from "./storage";
 import { freshestProduct, productFreshness } from "./products";
+import { recordSummary } from "./records";
 import { forecastReady } from "./forecast";
 
 type RuntimeEnv = Env & { GH_DISPATCH_TOKEN?: string };
@@ -366,6 +367,18 @@ async function handleApi(req: Request, env: RuntimeEnv): Promise<Response> {
   if (path === "/api/analyses") {
     const catalog = hasStorage(env) ? await getCatalog(env) : emptyCatalog();
     return jsonResponse(env, catalog.analyses, { cacheControl: "public, max-age=300" });
+  }
+
+  if (path === "/api/analyses/forecast-records") {
+    const date = url.searchParams.get("date");
+    if (date !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) {
+      return errorResponse(env, 400, "Invalid record comparison date");
+    }
+    const body = await recordSummary(env, date);
+    return body == null
+      ? errorResponse(env, 404, "Record comparison unavailable")
+      : jsonResponse(env, body, { cacheControl: "public, max-age=300" });
   }
 
   const analysisMatch = path.match(/^\/api\/analyses\/([a-z0-9][a-z0-9-]*)$/);
